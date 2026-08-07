@@ -1,13 +1,15 @@
-# `jscip` - Jordan's Scientific Parameters
+# Jordan's Scientific Parameters: `jscip` 
+
+A lightweight Python framework for managing parameters in scientific workflows. Define scalar and vector parameters with ranges, constraints, and dependencies, then sample configurations for simulations, optimization, or uncertainty quantification.
+
+("_jay-skip"_)
 
 [Documentation](https://jmrfox.github.io/jscip/)
 
-A lightweight Python framework for managing numerical parameters in scientific workflows. Define parameters with ranges, constraints, and dependencies, then sample configurations for simulations, optimization, or uncertainty quantification.
-
 ## Features
 
-- **Independent Parameters**: Real-valued parameters with optional uniform sampling over ranges
-- **Derived Parameters**: Computed parameters that depend on other parameters
+- **Independent Parameters**: Floats, ints, and bools. Vectors and scalars.
+- **Derived Parameters**: Parameters that depend on other parameters
 - **Constraints**: Define validity conditions for parameter combinations
 - **Flexible Sampling**: Sample single instances or batches, with automatic constraint satisfaction
 - **Multiple Representations**: Convert between rich objects, NumPy arrays, and pandas DataFrames
