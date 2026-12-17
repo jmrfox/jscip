@@ -120,11 +120,19 @@ _CMPOPS: dict[type[ast.cmpop], Callable[[Any, Any], Any]] = {
     ast.Eq: operator.eq,
     ast.NotEq: operator.ne,
 }
+_NEGATED: dict[type[ast.cmpop], type[ast.cmpop]] = {
+    ast.Lt: ast.GtE,
+    ast.LtE: ast.Gt,
+    ast.Gt: ast.LtE,
+    ast.GtE: ast.Lt,
+    ast.Eq: ast.NotEq,
+    ast.NotEq: ast.Eq,
+}
 
 
 def _numeric(x: Any) -> Any:
     """Treat bool arrays as 0/1 integers in arithmetic, as Python does for bools."""
-    if isinstance(x, np.ndarray) and x.dtype == bool:
+    if isinstance(x, (np.ndarray, np.bool_)) and x.dtype == bool:
         return x.astype(np.int64)
     return x
 
@@ -194,7 +202,29 @@ class Expression:
         broadcast row by row against vector columns ``(n, k)``.
         """
         view = {k: (v[:, None] if v.ndim == 1 else v) for k, v in columns.items()}
-        out = np.asarray(self._eval(self._tree, view, _Ctx(scope, _BATCH_FUNCTIONS)))
+        out = self._eval(self._tree, view, _Ctx(scope, _BATCH_FUNCTIONS))
+        return self._per_row(out, n)
+
+    def violation_batch(
+        self,
+        columns: Mapping[str, np.ndarray],
+        n: int,
+        scope: Collection[str] | None = None,
+    ) -> np.ndarray:
+        """How far each row is from satisfying the expression, shape ``(n,)``.
+
+        Comparisons give the difference of their sides (``a < b`` gives
+        ``a - b``), ``and`` the largest amount and ``or`` the smallest; see
+        :meth:`ParameterBank.constraint_violations` for the full rules. These
+        are the raw amounts: at equality a strict comparison gives 0, and an
+        undefined side gives NaN.
+        """
+        view = {k: (v[:, None] if v.ndim == 1 else v) for k, v in columns.items()}
+        out = self._amount(self._tree, view, _Ctx(scope, _BATCH_FUNCTIONS), False)
+        return self._per_row(out, n)
+
+    def _per_row(self, value: Any, n: int) -> np.ndarray:
+        out = np.asarray(value)
         if out.ndim == 0:
             return np.full(n, out.item())
         if out.shape == (n, 1):
@@ -292,6 +322,37 @@ class Expression:
         raise ValueError(
             f"{type(node).__name__} is not allowed in expression {self.source!r}."
         )
+
+    def _amount(
+        self, node: ast.AST, values: Mapping[str, Any], ctx: _Ctx, negate: bool
+    ) -> Any:
+        """Violation amount of ``node`` (of ``not node`` when ``negate``)."""
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return self._amount(node.operand, values, ctx, not negate)
+        if isinstance(node, ast.BoolOp):
+            parts = [self._amount(v, values, ctx, negate) for v in node.values]
+            all_must_hold = isinstance(node.op, ast.And) != negate
+        elif isinstance(node, ast.Compare):
+            parts = []
+            left = _numeric(self._eval(node.left, values, ctx))
+            for op, comp in zip(node.ops, node.comparators, strict=True):
+                right = _numeric(self._eval(comp, values, ctx))
+                kind = _NEGATED[type(op)] if negate else type(op)
+                if kind in (ast.Lt, ast.LtE):
+                    parts.append(left - right)
+                elif kind in (ast.Gt, ast.GtE):
+                    parts.append(right - left)
+                elif kind is ast.Eq:
+                    parts.append(np.abs(left - right))
+                else:
+                    parts.append(np.where(np.not_equal(left, right), 0.0, 1.0))
+                left = right
+            all_must_hold = not negate
+        else:
+            holds = np.asarray(self._eval(node, values, ctx)).astype(bool)
+            return np.where(holds != negate, 0.0, 1.0)
+        # fmin skips NaN: one alternative with a defined amount is enough.
+        return functools.reduce(np.maximum if all_must_hold else np.fmin, parts)
 
     def _eval(self, node: ast.AST, values: Mapping[str, Any], ctx: _Ctx) -> Any:
         if isinstance(node, ast.Constant):

@@ -152,3 +152,11 @@ def test_design_with_no_feasible_point_is_an_empty_array(array_mode):
     points = bank.design(4, seed=0)
     assert len(points) == 0
     assert bank.to_array(points).shape == (0, 3)
+
+
+def test_from_unit_does_not_overflow_on_large_linear_values():
+    bank = ParameterBank(
+        {"R": IndependentScalarParameter(500.0, is_sampled=True, range=(100.0, 1e3))}
+    )
+    with np.errstate(all="raise"):
+        np.testing.assert_allclose(bank.from_unit(np.array([0.5])), [550.0])
