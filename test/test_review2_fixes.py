@@ -349,4 +349,3 @@ def test_s_large_redraws_are_capped(monkeypatch):
     )
     bank.sample(500, seed=0)
     assert max(sizes) <= 1000
-
