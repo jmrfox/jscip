@@ -67,7 +67,7 @@ def objectives(df):
 problem = BankProblem(bank, objectives, n_obj=2, vectorized=True)
 algorithm = NSGA2(
     pop_size=100,
-    sampling=initial_population(bank, 100, seed=1),
+    sampling=initial_population(problem, 100, seed=1),
     repair=IntegerRepair(),
 )
 res = minimize(problem, algorithm, ("n_gen", 100), seed=1)

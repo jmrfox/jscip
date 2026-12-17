@@ -93,7 +93,8 @@ def test_log_uniform_priors_are_searched_once_in_log_space():
     # The first generation is even across the six decades too.
     X = initial_population(bank, 64, seed=0).get("X")[:, 0]
     np.testing.assert_allclose(np.histogram(X, 4, (0, 1))[0], 16, atol=1)
-    raw = initial_population(bank, 64, seed=0, space="raw").get("X")[:, 0]
+    raw_problem = BankProblem(bank, lambda ps: ps["g"], n_obj=1, space="raw")
+    raw = initial_population(raw_problem, 64, seed=0).get("X")[:, 0]
     np.testing.assert_allclose(raw, 10 ** (6 * X - 12))
 
 
@@ -203,6 +204,21 @@ def test_invalid_setups_are_rejected():
             BankProblem(unbounded, tau_and_voltage, 2, space=space)
 
 
+@pytest.mark.parametrize("space", ["unit", "raw"])
+def test_variables_outside_the_bounds_are_rejected_but_rounding_is_not(space):
+    problem = BankProblem(neuron_bank(), tau_and_voltage, 2, space=space)
+    width = problem.xu - problem.xl
+    edge = problem.to_values(problem.xu + 1e-12 * width)
+    np.testing.assert_array_equal(edge, problem.bank.upper_bounds)
+    for bad in (
+        problem.xu + 0.01 * width,
+        problem.xl - 0.01 * width,
+        np.full(3, np.nan),
+    ):
+        with pytest.raises(ValueError, match="outside the bounds"):
+            problem.evaluate(bad)
+
+
 def test_failed_simulations_can_be_replaced_through_pymoo():
     problem = BankProblem(
         neuron_bank(), lambda ps: (np.nan, 1.0), 2, replace_nan_values_by=1e6
@@ -273,7 +289,8 @@ def test_initial_population_is_a_seeded_design_of_exactly_n_points():
 @pytest.mark.parametrize("method", ["sobol", "lhs", "halton"])
 def test_initial_population_is_feasible_and_full_under_constraints(method):
     bank = neuron_bank(["tau <= 0.01"])  # g_Na >= 1e-8, half the log range
-    X = initial_population(bank, 30, method=method, space="raw", seed=0).get("X")
+    problem = BankProblem(bank, tau_and_voltage, 2, space="raw")
+    X = initial_population(problem, 30, method=method, seed=0).get("X")
     assert X.shape == (30, 3)
     assert X[:, 0].min() >= 1e-8 * (1 - 1e-12)
     assert set(X[:, 2]) <= set(range(1, 10))
@@ -284,6 +301,27 @@ def test_initial_population_rejects_grids_and_impossible_constraints():
         initial_population(neuron_bank(), 10, method="grid")
     with pytest.raises(ConstraintSamplingError):
         initial_population(neuron_bank(["g_Na > 1"]), 8, seed=0)
+
+
+def test_initial_population_of_a_problem_uses_its_space():
+    bank = neuron_bank()
+    unit = BankProblem(bank, tau_and_voltage, 2)
+    raw = BankProblem(bank, tau_and_voltage, 2, space="raw")
+    X_unit = initial_population(unit, 16, seed=0).get("X")
+    X_raw = initial_population(raw, 16, seed=0).get("X")
+    np.testing.assert_array_equal(X_unit, initial_population(bank, 16, seed=0).get("X"))
+    np.testing.assert_allclose(unit.to_values(X_unit), raw.to_values(X_raw))
+    assert X_raw[:, 1].max() < 0  # E_L in volts, not in [0, 1]
+
+
+@pytest.mark.parametrize(("made_for", "used_in"), [("unit", "raw"), ("raw", "unit")])
+def test_a_first_generation_from_the_wrong_space_is_an_error(made_for, used_in):
+    bank = neuron_bank()
+    source = BankProblem(bank, tau_and_voltage, 2, space=made_for)
+    problem = BankProblem(bank, tau_and_voltage, 2, space=used_in)
+    algorithm = NSGA2(pop_size=20, sampling=initial_population(source, 20, seed=1))
+    with pytest.raises(ValueError, match="outside the bounds.*E_L"):
+        minimize(problem, algorithm, ("n_gen", 2), seed=1)
 
 
 def test_initial_population_works_with_array_mode_banks():
@@ -333,6 +371,19 @@ def test_result_without_feasible_solutions_is_empty():
         bank, solved(BankProblem(bank, tau_and_voltage, 2), None, None)
     )
     assert df.empty and list(df.columns) == [*bank.names, "F0", "F1"]
+
+
+def test_result_rejects_a_bank_with_other_parameters():
+    bank = neuron_bank()
+    X = np.full((1, 3), 0.5)
+    res = solved(BankProblem(bank, tau_and_voltage, 2), X, np.ones((1, 2)))
+    reordered = ParameterBank(
+        {name: bank[name] for name in ["E_L", "g_Na", "n_seg", "C_m", "tau"]}
+    )
+    with pytest.raises(ValueError, match="E_L.*g_Na"):
+        result_to_dataframe(reordered, res)
+    # A copy, as after unpickling a result, is fine.
+    assert len(result_to_dataframe(bank.copy(), res)) == 1
 
 
 def test_result_arguments_are_checked():

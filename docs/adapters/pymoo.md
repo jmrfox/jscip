@@ -51,7 +51,7 @@ def objectives(ps):
 problem = BankProblem(bank, objectives, n_obj=2)
 algorithm = NSGA2(
     pop_size=100,
-    sampling=initial_population(bank, 100, seed=1),
+    sampling=initial_population(problem, 100, seed=1),
     repair=IntegerRepair(),
 )
 res = minimize(problem, algorithm, ("n_gen", 100), seed=1)
@@ -81,7 +81,8 @@ and `scale="log"` parameters are searched evenly across decades.
 for small SI values: pymoo's default crossover does nothing when two parents
 differ by less than `1e-14`, which is 1% of a 1 pS conductance.
 
-Pass the same `space` to `initial_population` as to `BankProblem`.
+Give `initial_population` the problem, as above, so the points are in the right
+space. Variables outside the problem's bounds raise a `ValueError`.
 
 ## Constraints
 
@@ -104,12 +105,18 @@ violation, so a real amount tells it which way to go.
 - pymoo **adds the amounts up**, in the units you wrote them in. Next to a
   voltage in mV, a conductance difference of `1e-9` S counts for nothing.
   Write such constraints as ratios: `"g_K / g_Na < 1"`, not `"g_K < g_Na"`.
+  Ratios also keep pymoo's default stopping rule working, which treats
+  improvements below about `1e-8` as none. Better still, pass an explicit
+  limit such as `("n_gen", 100)`.
 - pymoo evaluates the objective for infeasible candidates too, so it must
   cope with them.
 - Equality constraints are almost never met exactly by a continuous search.
   Use a tolerance, such as `"abs(a - b) < 0.1"`.
 - Some algorithms, such as MOEA/D, refuse problems with constraints.
   `n_constr_from_bank=False` ignores the bank's constraints.
+- With constraints, derived parameters are computed twice per candidate: for
+  the objective and for the constraints. Callables behind them should be cheap
+  and not random.
 
 The amounts come from `ParameterBank.constraint_violations`, which you can
 also call yourself.

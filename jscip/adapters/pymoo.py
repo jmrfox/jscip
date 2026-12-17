@@ -10,7 +10,7 @@ sampled parameters::
     problem = BankProblem(bank, objective, n_obj=2)
     algorithm = NSGA2(
         pop_size=100,
-        sampling=initial_population(bank, 100, seed=1),
+        sampling=initial_population(problem, 100, seed=1),
         repair=IntegerRepair(),
     )
     res = minimize(problem, algorithm, ("n_gen", 50), seed=1)
@@ -138,8 +138,24 @@ class BankProblem(Problem):
 
         Int and bool dimensions are rounded, so these are the values the
         objective is evaluated at.
+
+        Raises:
+            ValueError: If a variable is outside the problem's bounds, for
+                example because it belongs to a problem with another
+                ``space``. Rounding errors at a bound are corrected.
         """
         x = np.asarray(x, dtype=float)
+        slack = 1e-9 * (self.xu - self.xl)
+        inside = (x >= self.xl - slack) & (x <= self.xu + slack)  # False for NaN
+        if not inside.all():
+            bad = ~np.atleast_2d(inside).all(axis=0)
+            names = [n for n, b in zip(self.bank.dim_names, bad, strict=True) if b]
+            raise ValueError(
+                f"Variables outside the bounds of this space={self.space!r} "
+                f"problem: {names}. To start from a design, use "
+                "initial_population(problem, n) with this same problem."
+            )
+        x = np.clip(x, self.xl, self.xu)
         if self.space == "unit":
             return self.bank.from_unit(x)
         return np.asarray(np.where(self.bank.integer_mask, np.round(x), x))
@@ -188,11 +204,10 @@ class IntegerRepair(Repair):
 
 
 def initial_population(
-    bank: ParameterBank,
+    bank: ParameterBank | BankProblem,
     n: int,
     method: Literal["sobol", "lhs", "halton"] = "sobol",
     *,
-    space: Space = "unit",
     seed: SeedLike = None,
     rng: SeedLike = None,
 ) -> Population:
@@ -203,10 +218,10 @@ def initial_population(
     :meth:`ParameterBank.sample` replace them.
 
     Args:
-        bank: The parameter bank.
+        bank: The :class:`BankProblem` the population is for, or just its
+            bank if the problem uses the default ``space="unit"``.
         n: Population size. It need not be a power of two.
         method: ``"sobol"``, ``"lhs"`` or ``"halton"``.
-        space: The ``space`` of the :class:`BankProblem` it is for.
         seed: Seed for reproducible points.
         rng: A ``numpy.random.Generator`` to draw from instead.
 
@@ -217,6 +232,10 @@ def initial_population(
     Raises:
         ConstraintSamplingError: If the constraints reject too many draws.
     """
+    space = "unit"
+    if isinstance(bank, BankProblem):
+        space = bank.space
+        bank = bank.bank
     _box(bank, space)
     if method not in ("sobol", "lhs", "halton"):
         raise ValueError(f"method must be 'sobol', 'lhs' or 'halton', got {method!r}.")
@@ -237,7 +256,7 @@ def result_to_dataframe(
     """The solutions of a pymoo run as a ``DataFrame``.
 
     Args:
-        bank: The bank the problem was built from.
+        bank: The bank the problem was built from, or a copy of it.
         res: What ``pymoo.optimize.minimize`` returned for a
             :class:`BankProblem`.
         objective_names: Column names for the objectives. Defaults to
@@ -247,11 +266,18 @@ def result_to_dataframe(
         One row per solution in ``res.X``: the Pareto set, or the single best
         solution when ``n_obj`` is 1. The columns are all the bank's
         parameters (fixed and derived included), then the objectives. It has
-        no rows if pymoo found no feasible solution.
+        no rows if pymoo found no feasible solution. With pymoo's
+        ``return_least_infeasible=True`` it then has the least bad one, which
+        breaks a constraint; check with ``bank.is_feasible(df)``.
     """
     problem = res.problem
     if not isinstance(problem, BankProblem):
         raise TypeError("res must come from a run on a BankProblem.")
+    if bank.dim_names != problem.bank.dim_names:
+        raise ValueError(
+            f"The bank's sampled parameters {bank.dim_names} differ from the "
+            f"problem's {problem.bank.dim_names}."
+        )
     if objective_names is None:
         names = [f"F{i}" for i in range(problem.n_obj)]
     else:
