@@ -397,7 +397,9 @@ def to_sbi_prior(
     ``log_prob`` has a gradient, as variational inference and gradient-based MCMC
     need, for uniform, log-uniform, normal, lognormal, exponential, gamma, beta and
     multivariate normal priors. Other priors raise ``NotImplementedError`` when a
-    gradient is needed.
+    gradient is needed. Score-based and flow-matching NPE with several iid
+    observations also need it, but ``sbi`` catches that error and silently uses a
+    prior score of zero, so use a supported prior with them.
 
     The prior keeps a copy of the bank: later changes to ``bank`` do not reach
     it.
