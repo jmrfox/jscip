@@ -82,7 +82,10 @@ def _bounds_from(
             "when the parameter has no range."
         )
     if not low < high:
-        raise ValueError(f"Distribution needs low < high, got {low}, {high}.")
+        raise ValueError(
+            f"A sampled parameter needs low < high, got {low}, {high}; "
+            "use is_sampled=False for a fixed value."
+        )
     return float(low), float(high)
 
 
@@ -126,7 +129,7 @@ def frozen_from_config(
         return stats.binom(n=n, p=p)
     if kind == "randint":
         low, high = _bounds_from(config, range_)
-        return stats.randint(int(low), int(high) + 1)
+        return stats.randint(int(np.ceil(low)), int(np.floor(high)) + 1)
     # kind == "scipy"
     (name,) = _require(config, "name")
     family = getattr(stats, str(name), None)
@@ -202,8 +205,11 @@ class ScalarPrior:
             self.low, self.high = support_low, support_high
             self._truncated = False
         else:
-            self.low = max(float(range_[0]), support_low)
-            self.high = min(float(range_[1]), support_high)
+            low, high = float(range_[0]), float(range_[1])
+            if self.discrete:
+                low, high = float(np.ceil(low)), float(np.floor(high))
+            self.low = max(low, support_low)
+            self.high = min(high, support_high)
             if self.low > self.high:
                 raise ValueError(
                     f"Range {range_} does not overlap the distribution's "

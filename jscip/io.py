@@ -121,6 +121,8 @@ def bank_to_dict(bank: ParameterBank, callables: str = "error") -> dict[str, Any
 
 
 def _param_from_config(name: str, cfg: dict[str, Any]) -> Any:
+    if not isinstance(cfg, dict):
+        raise ValueError(f"Parameter {name!r} must be described by a dict.")
     cfg = dict(cfg)
     kind = cfg.pop("type", None)
     try:
@@ -138,8 +140,8 @@ def _param_from_config(name: str, cfg: dict[str, Any]) -> Any:
             return DerivedScalarParameter(
                 cfg["expression"], param_type=cfg.get("param_type")
             )
-    except TypeError as e:
-        raise ValueError(f"Invalid config for parameter {name!r}: {e}") from e
+    except (TypeError, KeyError) as e:
+        raise ValueError(f"Invalid config for parameter {name!r}: {e!r}") from e
     raise ValueError(
         f"Parameter {name!r} has unknown type {kind!r}; expected 'scalar', "
         "'vector' or 'derived'."
@@ -178,12 +180,18 @@ def bank_from_dict(data: dict[str, Any]) -> ParameterBank:
 
 
 def _read_source(source: Any) -> str:
+    """Return file contents for a path, or the text itself.
+
+    A one-line string that does not start with ``{`` or ``[`` is a path, so a
+    missing file raises ``FileNotFoundError``.
+    """
     if isinstance(source, Path):
         return source.read_text(encoding="utf-8")
-    if isinstance(source, str) and "\n" not in source and Path(source).is_file():
-        return Path(source).read_text(encoding="utf-8")
     if isinstance(source, str):
-        return source
+        text = source.strip()
+        if "\n" in text or text.startswith(("{", "[")):
+            return source
+        return Path(text).read_text(encoding="utf-8")
     raise ValueError("Expected a string or a path.")
 
 

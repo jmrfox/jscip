@@ -132,7 +132,7 @@ A constraint can be:
 
 ### Expressions
 
-Derived parameters and constraints can be written as strings: `"g_Na / g_K"`, `"log10(tau) < 2 and a <= b"`. They are parsed with `ast` and run by a small interpreter that allows only arithmetic, comparisons, `and`/`or`/`not`, `x if c else y`, and a fixed list of functions (`log`, `exp`, `sqrt`, `abs`, `min`, `max`, ...). Attribute access, indexing and any other call are rejected, and nothing goes through `eval`.
+Derived parameters and constraints can be written as strings: `"g_Na / g_K"`, `"log10(tau) < 2 and a <= b"`. They are parsed with `ast` and run by a small interpreter that allows only arithmetic, comparisons, `and`/`or`/`not`, `x if c else y`, and a fixed list of functions (`log`, `exp`, `sqrt`, `abs`, `min`, `max`, ...). `sum`, `mean` and `norm` reduce a vector parameter row by row. Parameter names take precedence over the constants `pi` and `e`. Bool values count as 0/1 in arithmetic. Attribute access, indexing and any other call are rejected, and nothing goes through `eval`.
 
 ### Unit cube
 

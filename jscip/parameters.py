@@ -182,7 +182,8 @@ class DerivedParameter:
         if cls is DerivedParameter:
             target = (
                 DerivedVectorParameter
-                if "output_shape" in kwargs or len(args) >= 2
+                if "output_shape" in kwargs
+                or (len(args) >= 2 and isinstance(args[1], tuple))
                 else DerivedScalarParameter
             )
             return object.__new__(target)
@@ -294,6 +295,11 @@ class IndependentScalarParameter(IndependentParameter):
         self._check_scale_fits()
         self._grid_scale: Scale | None = grid_scale
         self._prior = self._build_prior()
+        if scale == "log" and self._prior is not None and self._prior.support[0] < 0:
+            raise ValueError(
+                "scale='log' needs a positive prior; give a positive range or "
+                "a distribution with positive support."
+            )
         self._validate_grid_config(grid_points, self.grid_scale)
         self._grid_points = grid_points
 
@@ -308,6 +314,8 @@ class IndependentScalarParameter(IndependentParameter):
     def value(self, value: Any) -> None:
         value = self._apply_type_constraint(value)
         self._validate_value_and_range(value, self._range)
+        if self._scale == "log" and value <= 0:
+            raise ValueError("scale='log' needs a positive value.")
         self._value = value
 
     @property
@@ -461,6 +469,7 @@ class IndependentScalarParameter(IndependentParameter):
             and self._range is None
             and self._is_sampled
             and self._distribution is None
+            and self._param_type != "bool"
         ):
             raise ValueError("grid_points as int needs a range.")
 
@@ -781,6 +790,17 @@ class IndependentVectorParameter(IndependentParameter):
             )
         if is_sampled and range is None and distribution == "uniform":
             raise ValueError("If is_sampled is True, range must be provided.")
+        if (
+            is_sampled
+            and distribution == "uniform"
+            and self._range is not None
+            and self._param_type == "float"
+            and not np.all(self._range[0] < self._range[1])
+        ):
+            raise ValueError(
+                "A sampled vector needs low < high in every element; use "
+                "is_sampled=False for a fixed value."
+            )
         if scale == "log":
             if distribution != "uniform" or self._param_type != "float":
                 raise ValueError("scale='log' needs a float 'uniform' vector.")
@@ -1000,6 +1020,7 @@ class IndependentVectorParameter(IndependentParameter):
         assert self._range is not None
         low, high = self._range
         if self._param_type == "int":
+            low, high = np.ceil(low), np.floor(high)
             out = np.minimum(np.floor(low + u * (high - low + 1)), high)
         elif self._param_type == "bool":
             out = (u >= 0.5).astype(float)
@@ -1029,10 +1050,12 @@ class IndependentVectorParameter(IndependentParameter):
             assert self._range is not None
             low, high = self._range
             if self._param_type == "int":
-                lp = np.full(x.shape[0], -np.sum(np.log(high - low + 1)))
+                count = np.floor(high) - np.ceil(low) + 1
+                lp = np.full(x.shape[0], -np.sum(np.log(count)))
                 inside &= np.all(x == np.round(x), axis=1)
             elif self._param_type == "bool":
                 lp = np.full(x.shape[0], -self._shape[0] * np.log(2.0))
+                inside &= np.all((x == 0) | (x == 1), axis=1)
             elif self._scale == "log":
                 with np.errstate(divide="ignore", invalid="ignore"):
                     lp = -np.sum(np.log(x) + np.log(np.log(high) - np.log(low)), axis=1)

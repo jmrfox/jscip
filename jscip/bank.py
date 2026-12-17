@@ -456,7 +456,7 @@ class ParameterBank:
 
     def _draw(self, n: int, rng: np.random.Generator) -> Batch:
         """Draw n complete parameter sets that satisfy the constraints."""
-        if not self.constraints:
+        if not self.constraints or n == 0:
             return self._complete(self._independent_batch(n, rng))
         budget = self._max_attempts * n
         parts: list[Batch] = []
@@ -490,7 +490,24 @@ class ParameterBank:
             return np.empty((len(batch), 0))
         return np.hstack(blocks)
 
-    def _array_to_batch(self, theta: np.ndarray, complete: bool = True) -> Batch:
+    @staticmethod
+    def _maybe_cast(values: Any, param: Independent, cast: bool) -> np.ndarray:
+        if cast:
+            return cast_array(values, param.param_type)
+        return np.asarray(values, dtype=float)
+
+    def _cast_independents(self, batch: Batch) -> Batch:
+        for name in self.independent_names:
+            param = self.parameters[name]
+            assert isinstance(
+                param, (IndependentScalarParameter, IndependentVectorParameter)
+            )
+            batch.columns[name] = cast_array(batch.columns[name], param.param_type)
+        return batch
+
+    def _array_to_batch(
+        self, theta: np.ndarray, complete: bool = True, cast: bool = True
+    ) -> Batch:
         theta = np.asarray(theta, dtype=float)
         if theta.ndim != 2 or theta.shape[1] != self.dim:
             raise ValueError(
@@ -508,15 +525,17 @@ class ParameterBank:
             if not param.is_sampled:
                 cols[name] = self._fixed_column(param, n)
             elif isinstance(param, IndependentVectorParameter):
-                cols[name] = cast_array(theta[:, j : j + param.size], param.param_type)
+                cols[name] = self._maybe_cast(theta[:, j : j + param.size], param, cast)
                 j += param.size
             else:
-                cols[name] = cast_array(theta[:, j], param.param_type)
+                cols[name] = self._maybe_cast(theta[:, j], param, cast)
                 j += 1
         batch = Batch(cols, n)
         return self._complete(batch) if complete else batch
 
-    def _records_to_batch(self, records: Sequence[Any], complete: bool = True) -> Batch:
+    def _records_to_batch(
+        self, records: Sequence[Any], complete: bool = True, cast: bool = True
+    ) -> Batch:
         """Build a batch from mappings (ParameterSets, dicts, DataFrame rows)."""
         n = len(records)
         cols: dict[str, np.ndarray] = {}
@@ -536,7 +555,7 @@ class ParameterBank:
                     )
                 else:
                     arr = np.asarray(values)
-                cols[name] = cast_array(arr, param.param_type)
+                cols[name] = self._maybe_cast(arr, param, cast)
             elif param.is_sampled:
                 raise KeyError(f"Sampled parameter {name!r} is missing from the input.")
             else:
@@ -544,7 +563,9 @@ class ParameterBank:
         batch = Batch(cols, n)
         return self._complete(batch) if complete else batch
 
-    def _frame_to_batch(self, df: pd.DataFrame, complete: bool = True) -> Batch:
+    def _frame_to_batch(
+        self, df: pd.DataFrame, complete: bool = True, cast: bool = True
+    ) -> Batch:
         n = len(df)
         cols: dict[str, np.ndarray] = {}
         for name in self.independent_names:
@@ -562,7 +583,7 @@ class ParameterBank:
                     )
                 else:
                     arr = df[name].to_numpy()
-                cols[name] = cast_array(arr, param.param_type)
+                cols[name] = self._maybe_cast(arr, param, cast)
             elif param.is_sampled:
                 raise KeyError(
                     f"Sampled parameter {name!r} is missing from the DataFrame."
@@ -572,21 +593,23 @@ class ParameterBank:
         batch = Batch(cols, n)
         return self._complete(batch) if complete else batch
 
-    def _to_batch(self, data: Any, complete: bool = True) -> tuple[Batch, bool]:
+    def _to_batch(
+        self, data: Any, complete: bool = True, cast: bool = True
+    ) -> tuple[Batch, bool]:
         """Convert any supported input to a batch; also report if it was single."""
         if isinstance(data, ParameterSet):
-            return self._records_to_batch([data], complete), True
+            return self._records_to_batch([data], complete, cast), True
         if isinstance(data, pd.DataFrame):
-            return self._frame_to_batch(data, complete), False
+            return self._frame_to_batch(data, complete, cast), False
         if isinstance(data, np.ndarray):
             if data.ndim == 1:
-                return self._array_to_batch(data[None, :], complete), True
+                return self._array_to_batch(data[None, :], complete, cast), True
             if data.ndim == 2:
-                return self._array_to_batch(data, complete), False
+                return self._array_to_batch(data, complete, cast), False
             raise ValueError("Arrays must be 1D or 2D.")
         if isinstance(data, list):
             if data and all(isinstance(x, ParameterSet) for x in data):
-                return self._records_to_batch(data, complete), False
+                return self._records_to_batch(data, complete, cast), False
             raise ValueError("Lists must contain ParameterSet objects.")
         raise ValueError(
             "Input must be a ParameterSet, a list of ParameterSets, a DataFrame "
@@ -789,14 +812,15 @@ class ParameterBank:
             A float for a ``ParameterSet`` or 1D array, otherwise an array
             of length n.
         """
-        batch, single = self._to_batch(input, complete=False)
+        # Keep raw values so a non-integer int value scores -inf, not rounded.
+        batch, single = self._to_batch(input, complete=False, cast=False)
         lp = np.zeros(len(batch))
         for name, param in self._sampled_params():
             lp += param.log_prob(batch.columns[name])
         if self.constraints:
             finite = np.flatnonzero(np.isfinite(lp))
             if finite.size:
-                sub = self._complete(batch.take(finite))
+                sub = self._complete(self._cast_independents(batch.take(finite)))
                 lp[finite[~self._feasible(sub)]] = -np.inf
         return float(lp[0]) if single else lp
 

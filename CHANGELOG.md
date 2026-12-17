@@ -46,6 +46,10 @@ core to build on.
   distributions need a float parameter.
 - `ParameterBank.sampled_indices` is now a read-only property, so it is
   always current.
+- A sampled parameter whose range has `low == high` is rejected (use
+  `is_sampled=False` for a fixed value). 0.1 accepted it for scalars.
+- `log_prob` of a non-integer value for an int or bool parameter is `-inf`;
+  before, the value was rounded first.
 - `grid_scale` now defaults to the parameter's `scale` rather than
   `"linear"`. The result only differs for parameters with `scale="log"`,
   which is new.
@@ -65,6 +69,8 @@ core to build on.
 - `instances_to_dataframe` keeps int and bool dtypes.
 - `compute_hypergrid` gives sampled parameters without `grid_points` their
   `value`, instead of leaving `NaN`.
+- Int parameters and discrete priors with a non-integer range (say
+  `(0.5, 3.5)`) only draw the integers inside it (1 to 3).
 
 ### Added
 

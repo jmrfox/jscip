@@ -25,11 +25,32 @@ arrays, so the same expression works on one parameter set or a whole batch.
 from __future__ import annotations
 
 import ast
+import functools
 import operator
 from collections.abc import Callable, Mapping
 from typing import Any
 
 import numpy as np
+
+
+def _reduce_last(fn: Callable[..., Any]) -> Callable[[Any], Any]:
+    """Reduce over the last axis, so a batch of vectors gives one value per row."""
+
+    def reduce(x: Any) -> Any:
+        arr = np.asarray(x)
+        return fn(arr, axis=-1) if arr.ndim else arr
+
+    return reduce
+
+
+def _variadic(fn: Callable[[Any, Any], Any]) -> Callable[..., Any]:
+    def apply(*args: Any) -> Any:
+        if not args:
+            raise ValueError("min()/max() need at least one argument.")
+        return functools.reduce(fn, args)
+
+    return apply
+
 
 FUNCTIONS: dict[str, Callable[..., Any]] = {
     "abs": np.abs,
@@ -46,12 +67,12 @@ FUNCTIONS: dict[str, Callable[..., Any]] = {
     "floor": np.floor,
     "ceil": np.ceil,
     "round": np.round,
-    "min": np.minimum,
-    "max": np.maximum,
+    "min": _variadic(np.minimum),
+    "max": _variadic(np.maximum),
     "where": np.where,
-    "sum": np.sum,
-    "mean": np.mean,
-    "norm": np.linalg.norm,
+    "sum": _reduce_last(np.sum),
+    "mean": _reduce_last(np.mean),
+    "norm": _reduce_last(np.linalg.norm),
 }
 CONSTANTS: dict[str, float] = {"pi": float(np.pi), "e": float(np.e)}
 
@@ -74,6 +95,13 @@ _CMPOPS: dict[type[ast.cmpop], Callable[[Any, Any], Any]] = {
 }
 
 
+def _numeric(x: Any) -> Any:
+    """Treat bool arrays as 0/1 integers in arithmetic, as Python does for bools."""
+    if isinstance(x, np.ndarray) and x.dtype == bool:
+        return x.astype(np.int64)
+    return x
+
+
 class Expression:
     """A parsed, safe arithmetic expression over parameter names.
 
@@ -92,13 +120,15 @@ class Expression:
     def __init__(self, source: str) -> None:
         if not isinstance(source, str) or not source.strip():
             raise ValueError("An expression must be a non-empty string.")
+        self.source = source.strip()
         try:
-            tree = ast.parse(source.strip(), mode="eval")
+            tree = ast.parse(self.source, mode="eval")
+            self._tree = tree.body
+            self.names = sorted(self._check(self._tree))
         except SyntaxError as e:
             raise ValueError(f"Invalid expression {source!r}: {e.msg}") from e
-        self.source = source.strip()
-        self._tree = tree.body
-        self.names = sorted(self._check(self._tree))
+        except (RecursionError, MemoryError) as e:
+            raise ValueError("Expression is too deeply nested.") from e
 
     def __repr__(self) -> str:
         return f"Expression({self.source!r})"
@@ -174,19 +204,23 @@ class Expression:
                 return float(node.value)
             return node.value
         if isinstance(node, ast.Name):
+            # Parameter names win over the constants pi and e.
+            if node.id in values:
+                return values[node.id]
             if node.id in CONSTANTS:
                 return CONSTANTS[node.id]
             return values[node.id]
         if isinstance(node, ast.BinOp):
             return _BINOPS[type(node.op)](
-                self._eval(node.left, values), self._eval(node.right, values)
+                _numeric(self._eval(node.left, values)),
+                _numeric(self._eval(node.right, values)),
             )
         if isinstance(node, ast.UnaryOp):
             operand = self._eval(node.operand, values)
             if isinstance(node.op, ast.USub):
-                return -operand
+                return -_numeric(operand)
             if isinstance(node.op, ast.UAdd):
-                return +operand
+                return +_numeric(operand)
             return np.logical_not(operand)
         if isinstance(node, ast.Compare):
             left = self._eval(node.left, values)
