@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- **Optuna adapter** (`jscip.adapters.optuna`, `pip install "jscip[optuna]"`):
+  `suggest`, `make_objective`, `constraints_func`, `enqueue_design` and
+  `study_to_dataframe` run Optuna studies over a bank, with constraints,
+  multi-objective studies and starting points drawn from the prior.
+
 ### Fixed
 
 - `to_array`, and `sample`/`design` in `array_mode`, return an empty

@@ -29,6 +29,8 @@ pip install -e .
 
 YAML support is an optional extra: `pip install ".[yaml]"`.
 
+[Optuna](adapters/optuna.md) studies over a bank: `pip install ".[optuna]"`.
+
 This project uses Hatchling as the build backend (configured in `pyproject.toml`).
 
 ## Quick Start
