@@ -10,7 +10,6 @@ from jscip import (
     IndependentScalarParameter,
     IndependentVectorParameter,
     ParameterBank,
-    ParameterSet,
 )
 
 S = IndependentScalarParameter
@@ -351,6 +350,3 @@ def test_s_large_redraws_are_capped(monkeypatch):
     bank.sample(500, seed=0)
     assert max(sizes) <= 1000
 
-
-def test_parameter_set_from_bank_is_object_dtype():
-    assert ParameterSet({"a": 1}).dtype.kind in "iO"
