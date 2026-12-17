@@ -1,0 +1,8 @@
+1. Sampled 1000 sets; all feasible: True
+
+2. Check one set, constraint by constraint:
+   each constraint: [ True False  True]
+   feasible: False  log_prob: -inf
+
+3. A constraint that is never met raises an error:
+   accepted 0 of 1000 draws

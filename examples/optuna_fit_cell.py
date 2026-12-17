@@ -5,13 +5,17 @@ current step. We look for the conductances, capacitance and leak reversal
 that reproduce a recorded voltage trace. Everything is in SI units, so the
 conductances span decades around 1e-9 S.
 
-Needs Optuna: pip install "jscip[optuna]"
+Expected output: TPE improves on the best starting point, and the fitted
+input resistance and time constant are close to the true ones.
+
+Needs the optuna extra.
 """
 
 import importlib.util
 import sys
 
 import numpy as np
+from neuron_models import step_response
 
 from jscip import DerivedScalarParameter, IndependentScalarParameter, ParameterBank
 from jscip.adapters.optuna import (
@@ -22,7 +26,7 @@ from jscip.adapters.optuna import (
 )
 
 if importlib.util.find_spec("optuna") is None:
-    print('Skipped: this example needs Optuna (pip install "jscip[optuna]").')
+    print("Skipped: this example needs the optuna extra.")
     sys.exit(0)
 
 import optuna
@@ -59,8 +63,7 @@ I_STEP = 1e-10
 def simulate(ps):
     """Voltage (V) of the cell during a current step."""
     v_rest = (ps["g_leak"] * ps["E_leak"] + ps["g_K"] * ps["E_K"]) * ps["R_in"]
-    charging = 1.0 - np.exp(-np.maximum(t, 0.0) / ps["tau"])
-    return v_rest + I_STEP * ps["R_in"] * charging
+    return step_response(t, ps["R_in"], ps["tau"], v_rest, I_STEP)
 
 
 truth = bank.array_to_instance([3e-9, 2e-9, 1e-10, -0.058])

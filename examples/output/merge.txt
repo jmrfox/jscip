@@ -1,0 +1,10 @@
+1. Both banks define temp_C:
+   Cannot merge ParameterBank: parameter(s) already exist: ['temp_C']
+
+2. Choose which one wins:
+   underwrite: temp_C = 6.3
+   overwrite: temp_C = 34.0
+
+3. Constraints come along, and the result is an ordinary bank:
+   parameters: ['g_L', 'temp_C', 'g_Na', 'ratio']
+   constraints: ['g_Na > 0.06']

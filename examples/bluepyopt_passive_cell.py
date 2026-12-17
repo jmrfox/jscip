@@ -4,7 +4,10 @@ The "recording" is three features of a cell with a leak and an h-type
 conductance: input resistance, membrane time constant and resting potential.
 They have closed forms, so no simulator is needed. Values are in SI units.
 
-Needs: pip install jscip[bluepyopt]
+Expected output: the three best cells of each method, with g_leak near 8e-9,
+g_h near 2e-9 and C_m near 2e-10.
+
+Needs the bluepyopt extra, which includes DEAP.
 """
 
 import random

@@ -1,0 +1,5 @@
+RMS error: 0.19 mV
+g_L: fitted 5e-09, true 5e-09
+C_m: fitted 1.53e-10, true 1.5e-10
+E_L: fitted -0.07, true -0.07
+tau_m: fitted 0.0307, true 0.03

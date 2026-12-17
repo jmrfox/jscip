@@ -1,109 +1,40 @@
-"""ParameterBank merge example for jscip.
+"""Build a cell's bank from smaller banks, one per mechanism.
 
-This example demonstrates:
-- Merging modular parameter banks
-- Default collision behavior (error on duplicate names)
-- Underwrite mode (keep existing, add new parameters)
-- Overwrite mode (replace existing with incoming definitions)
-- Composing banks into a full model
+Shows merge() and what it does when both banks define the same parameter.
+
+Expected output: an error for the shared name, then the value that each
+on_collision setting keeps.
 """
 
-from jscip import (
-    DerivedScalarParameter,
-    IndependentScalarParameter,
-    ParameterBank,
-)
+from jscip import DerivedScalarParameter, IndependentScalarParameter, ParameterBank
 
-# Build two modular banks that share a parameter name ("mass")
-physics_bank = ParameterBank(
-    parameters={
-        "mass": IndependentScalarParameter(
-            value=1.0, is_sampled=True, range=(0.5, 2.0)
-        ),
-        "gravity": IndependentScalarParameter(value=9.81, is_sampled=False),
+passive = ParameterBank(
+    {
+        "g_L": IndependentScalarParameter(3e-4, is_sampled=True, range=(1e-4, 1e-3)),
+        "temp_C": IndependentScalarParameter(6.3),
     }
 )
-
-motion_bank = ParameterBank(
-    parameters={
-        "mass": IndependentScalarParameter(
-            value=5.0, is_sampled=True, range=(4.0, 6.0)
-        ),
-        "velocity": IndependentScalarParameter(
-            value=10.0, is_sampled=True, range=(5.0, 15.0)
-        ),
-    }
+sodium = ParameterBank(
+    {
+        "g_Na": IndependentScalarParameter(0.12, is_sampled=True, range=(0.05, 0.3)),
+        "temp_C": IndependentScalarParameter(34.0),
+    },
+    constraints=["g_Na > 0.06"],
 )
 
-print("=" * 60)
-print("ParameterBank Merge Example")
-print("=" * 60)
-
-# 1. Default behavior: collision raises KeyError
-print("\n1. Default merge (on_collision='error'):")
-receiver = physics_bank.copy()
-incoming = motion_bank.copy()
-print(f"   Receiver mass default: {receiver['mass'].value}")
-print(f"   Incoming mass default: {incoming['mass'].value}")
+print("1. Both banks define temp_C:")
 try:
-    receiver.merge(incoming)
-except KeyError as exc:
-    print(f"   Merge failed as expected: {exc}")
+    passive.copy().merge(sodium)
+except KeyError as e:
+    print("  ", e.args[0])
 
-# 2. Underwrite: keep receiver values, add new parameters
-print("\n2. Underwrite merge (on_collision='underwrite'):")
-receiver = physics_bank.copy()
-incoming = motion_bank.copy()
-receiver.merge(incoming, on_collision="underwrite")
-print(f"   mass kept from receiver: {receiver['mass'].value}")
-print(f"   velocity added from incoming: {receiver['velocity'].value}")
-print(f"   gravity unchanged: {receiver['gravity'].value}")
-print(f"   Combined parameters: {receiver.names}")
+print("\n2. Choose which one wins:")
+for mode in ("underwrite", "overwrite"):
+    cell = passive.copy()
+    cell.merge(sodium, on_collision=mode)
+    print(f"   {mode}: temp_C = {cell.get_value('temp_C')}")
 
-# 3. Overwrite: incoming definitions replace existing ones
-print("\n3. Overwrite merge (on_collision='overwrite'):")
-receiver = physics_bank.copy()
-incoming = motion_bank.copy()
-print(f"   Before merge, mass default: {receiver['mass'].value}")
-receiver.merge(incoming, on_collision="overwrite")
-print(f"   After merge, mass default: {receiver['mass'].value}")
-print(f"   velocity added: {receiver['velocity'].value}")
-
-# 4. Compose disjoint banks into a full model
-print("\n4. Composing a full model from disjoint banks:")
-model = ParameterBank(
-    parameters={
-        "mass": IndependentScalarParameter(
-            value=1.0, is_sampled=True, range=(0.5, 2.0)
-        ),
-    }
-)
-kinematics = ParameterBank(
-    parameters={
-        "velocity": IndependentScalarParameter(
-            value=10.0, is_sampled=True, range=(5.0, 15.0)
-        ),
-    }
-)
-environment = ParameterBank(
-    parameters={
-        "gravity": IndependentScalarParameter(value=9.81, is_sampled=False),
-    }
-)
-
-model.merge(kinematics)
-model.merge(environment)
-
-
-def kinetic_energy(ps):
-    return 0.5 * ps["mass"] * ps["velocity"] ** 2
-
-
-model.add_parameter("ke", DerivedScalarParameter(kinetic_energy))
-
-sample = model.sample()
-print(f"   Sampled parameters: {list(sample.keys())}")
-print(f"   mass={sample['mass']:.3f}, velocity={sample['velocity']:.3f}")
-print(f"   kinetic energy={sample['ke']:.3f}")
-
-print("\n" + "=" * 60)
+print("\n3. Constraints come along, and the result is an ordinary bank:")
+cell.add_parameter("ratio", DerivedScalarParameter("g_Na / g_L"))
+print("   parameters:", cell.names)
+print("   constraints:", cell.constraints)

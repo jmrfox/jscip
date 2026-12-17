@@ -1,8 +1,10 @@
-"""Priors, log scale, seeded sampling, unit-cube maps, designs and saving.
+"""Priors, log scale, unit-cube maps and space-filling designs.
 
-A small Hodgkin-Huxley-style parameter space, as used when fitting neuron
-models: conductances span decades (log scale), the leak reversal has a
-normal prior, and a constraint keeps g_Na above g_K.
+A Hodgkin-Huxley parameter space: conductances span decades (log scale), the
+leak reversal has a normal prior, and a constraint keeps g_Na above 3 * g_K.
+
+Expected output: shapes, log densities and the number of design points that
+satisfy the constraint.
 """
 
 import numpy as np
@@ -24,38 +26,27 @@ bank = ParameterBank(
             distribution={"kind": "normal", "loc": -60.0, "scale": 5.0},
         ),
         "n_seg": IndependentScalarParameter(5, is_sampled=True, range=(1, 9)),
-        "T_ms": IndependentScalarParameter(500.0),  # fixed
-        "ratio": DerivedScalarParameter("g_Na / g_K"),  # safe expression
+        "ratio": DerivedScalarParameter("g_Na / g_K"),
     },
     constraints=["ratio > 3"],
 )
 
-# 1. Reproducible, vectorized sampling with batch rejection.
+# The same seed gives the same draws.
 df = bank.sample(1000, seed=0)
-print("1. sample(1000):", df.shape, "ratio > 3 everywhere:", bool((df.ratio > 3).all()))
-print(df.dtypes.to_dict())
+print("1. Sampled", df.shape, "- median g_Na:", round(df["g_Na"].median(), 3))
 
-# 2. The array convention: sampled parameters only, in canonical order.
+# Arrays hold the sampled parameters only, one column per name in dim_names.
 x = bank.to_array(df)
-print("2. dim:", bank.dim, bank.dim_names, "array shape:", x.shape)
+print("2. Array", x.shape, "with columns", bank.dim_names)
 
-# 3. Prior density: truncated, renormalized, -inf on constraint violation.
-lp = bank.log_prob(df)
-print("3. log_prob of the first rows:", np.round(lp[:3], 3))
+# The log prior density; -inf outside a range or when a constraint fails.
+print("3. log_prob:", np.round(bank.log_prob(df)[:3], 2))
 
-# 4. Unit cube for optimizers (log10 for log-scale parameters).
-u = bank.to_unit(x)
-print("4. to_unit range:", u.min().round(3), u.max().round(3))
-assert np.allclose(bank.from_unit(u), x)
+# Optimizers search [0, 1]; log-scale parameters are spread over decades.
+middle = bank.from_unit(np.full(bank.dim, 0.5))
+print("4. The middle of the unit cube:", np.round(middle, 4))
 
-# 5. Space-filling designs mapped through each prior.
-design = bank.design(64, method="sobol", seed=1)
-print("5. Sobol design kept", len(design), "of 64 points after the constraint")
-grid = bank.design(3, method="grid")
-print("   3-point grid:", len(grid), "feasible points")
-
-# 6. Save and load: the whole bank round-trips through JSON.
-text = bank.to_json()
-again = ParameterBank.from_json(text)
-assert np.allclose(again.sample(5, seed=2).g_Na, bank.sample(5, seed=2).g_Na)
-print("6. JSON round trip OK,", len(text), "characters")
+# Designs cover the space more evenly than random draws.
+for method in ("sobol", "lhs", "halton"):
+    points = bank.design(64, method=method, seed=1)
+    print(f"5. {method}: {len(points)} of 64 points satisfy the constraint")

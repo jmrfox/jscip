@@ -1,0 +1,9 @@
+1. One sample:
+   g_h = [1.88e-05 1.04e-05 1.21e-05]
+   relative to the largest = [1.   0.55 0.64]
+   total = 4.13e-05
+
+2. Correlation of E_L and V_th: 0.81
+
+3. Plain arrays get one column per element:
+   ['g_h[0]', 'g_h[1]', 'g_h[2]', 'volts[0]', 'volts[1]'] (2000, 5)

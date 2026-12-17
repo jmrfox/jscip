@@ -1,132 +1,47 @@
-"""Derived parameters example for jscip.
+"""Compute cell properties from sampled parameters.
 
-This example demonstrates:
-- Creating complex derived parameters
-- Chaining derived computations
-- Using derived parameters in constraints
-- Computing statistics on derived quantities
+Derived parameters can be expression strings or Python functions, can use
+other derived parameters in any order, and can appear in constraints.
+
+Expected output: the default cell's properties, then the spread of rheobase
+over 1000 sampled cells whose time constant is 5 to 50 ms.
 """
 
 import numpy as np
 
-from jscip import (
-    DerivedScalarParameter,
-    IndependentScalarParameter,
-    ParameterBank,
-)
-
-# Define base parameters for a projectile motion problem
-initial_velocity = IndependentScalarParameter(
-    value=20.0, is_sampled=True, range=(10.0, 30.0)
-)
-launch_angle = IndependentScalarParameter(
-    value=45.0, is_sampled=True, range=(30.0, 60.0)
-)
-gravity = IndependentScalarParameter(value=9.81, is_sampled=False)
+from jscip import DerivedScalarParameter, IndependentScalarParameter, ParameterBank
 
 
-# Define derived parameters
-def compute_vx(params):
-    """Horizontal velocity component"""
-    angle_rad = np.deg2rad(params["launch_angle"])
-    return params["initial_velocity"] * np.cos(angle_rad)
+def length_constant_um(ps):
+    """Electrotonic length constant of a dendrite, in micrometres."""
+    return 1e4 * np.sqrt(ps["diam_um"] * 1e-4 / 4 * ps["R_m"] / ps["R_a"])
 
 
-def compute_vy(params):
-    """Vertical velocity component"""
-    angle_rad = np.deg2rad(params["launch_angle"])
-    return params["initial_velocity"] * np.sin(angle_rad)
-
-
-def compute_flight_time(params):
-    """Total time in air"""
-    angle_rad = np.deg2rad(params["launch_angle"])
-    vy = params["initial_velocity"] * np.sin(angle_rad)
-    return 2 * vy / params["gravity"]
-
-
-def compute_max_height(params):
-    """Maximum height reached"""
-    angle_rad = np.deg2rad(params["launch_angle"])
-    vy = params["initial_velocity"] * np.sin(angle_rad)
-    return (vy**2) / (2 * params["gravity"])
-
-
-def compute_range(params):
-    """Horizontal distance traveled"""
-    angle_rad = np.deg2rad(params["launch_angle"])
-    v0_squared = params["initial_velocity"] ** 2
-    return v0_squared * np.sin(2 * angle_rad) / params["gravity"]
-
-
-# Create derived parameter objects
-vx = DerivedScalarParameter(compute_vx)
-vy = DerivedScalarParameter(compute_vy)
-flight_time = DerivedScalarParameter(compute_flight_time)
-max_height = DerivedScalarParameter(compute_max_height)
-projectile_range = DerivedScalarParameter(compute_range)
-
-# Create parameter bank
 bank = ParameterBank(
-    parameters={
-        "initial_velocity": initial_velocity,
-        "launch_angle": launch_angle,
-        "gravity": gravity,
-        "vx": vx,
-        "vy": vy,
-        "flight_time": flight_time,
-        "max_height": max_height,
-        "range": projectile_range,
+    {
+        # Uses R_in and tau_ms, which are declared further down.
+        "rheobase_pA": DerivedScalarParameter("1e3 * (V_th - E_L) / R_in_MOhm"),
+        "R_m": IndependentScalarParameter(  # membrane resistance, ohm cm2
+            20000.0, is_sampled=True, range=(2e3, 1e5), scale="log"
+        ),
+        "diam_um": IndependentScalarParameter(2.0, is_sampled=True, range=(0.5, 5.0)),
+        "area_cm2": IndependentScalarParameter(2e-4),
+        "R_a": IndependentScalarParameter(150.0),  # axial resistance, ohm cm
+        "C_m": IndependentScalarParameter(1.0),  # uF/cm2
+        "E_L": IndependentScalarParameter(-70.0),  # mV
+        "V_th": IndependentScalarParameter(-50.0),  # mV
+        "R_in_MOhm": DerivedScalarParameter("1e-6 * R_m / area_cm2"),
+        "tau_ms": DerivedScalarParameter("1e-3 * R_m * C_m"),
+        "lambda_um": DerivedScalarParameter(length_constant_um),
     },
-    constraints=[
-        lambda ps: ps["max_height"] < 50.0,  # Height limit
-        lambda ps: ps["range"] > 10.0,  # Minimum range
-    ],
+    constraints=["tau_ms >= 5 and tau_ms <= 50"],
 )
 
-print("=" * 60)
-print("Derived Parameters Example: Projectile Motion")
-print("=" * 60)
+print("1. The default cell:")
+cell = bank.get_default_values()
+for name in bank.derived_names:
+    print(f"   {name} = {cell[name]:.4g}")
 
-# Sample configurations
-print("\n1. Single trajectory:")
-trajectory = bank.sample()
-print(f"   Initial velocity: {trajectory['initial_velocity']:.2f} m/s")
-print(f"   Launch angle: {trajectory['launch_angle']:.1f}°")
-print(f"   Horizontal velocity: {trajectory['vx']:.2f} m/s")
-print(f"   Vertical velocity: {trajectory['vy']:.2f} m/s")
-print(f"   Flight time: {trajectory['flight_time']:.2f} s")
-print(f"   Max height: {trajectory['max_height']:.2f} m")
-print(f"   Range: {trajectory['range']:.2f} m")
-
-# Sample multiple and analyze
-print("\n2. Statistical analysis of 1000 trajectories:")
-trajectories = bank.sample(size=1000)
-
-print("   Range statistics:")
-print(f"     Mean: {trajectories['range'].mean():.2f} m")
-print(f"     Std: {trajectories['range'].std():.2f} m")
-print(f"     Min: {trajectories['range'].min():.2f} m")
-print(f"     Max: {trajectories['range'].max():.2f} m")
-
-print("\n   Max height statistics:")
-print(f"     Mean: {trajectories['max_height'].mean():.2f} m")
-print(f"     Std: {trajectories['max_height'].std():.2f} m")
-print(f"     Min: {trajectories['max_height'].min():.2f} m")
-print(f"     Max: {trajectories['max_height'].max():.2f} m")
-
-# Find optimal angle for maximum range
-print("\n3. Finding optimal launch angle:")
-best_idx = trajectories["range"].idxmax()
-best_trajectory = trajectories.loc[best_idx]
-print(f"   Best angle: {best_trajectory['launch_angle']:.1f}°")
-print(f"   Best range: {best_trajectory['range']:.2f} m")
-print("   (Theoretical optimum is 45° for maximum range)")
-
-# Demonstrate that derived parameters update correctly
-print("\n4. Derived parameters update with base parameters:")
-test_params = bank.get_default_values()
-print(f"   Default angle: {test_params['launch_angle']:.1f}°")
-print(f"   Default range: {test_params['range']:.2f} m")
-
-print("\n" + "=" * 60)
+print("\n2. 1000 sampled cells:")
+df = bank.sample(1000, seed=0)
+print(df[["tau_ms", "rheobase_pA", "lambda_um"]].describe().loc[["min", "50%", "max"]])
