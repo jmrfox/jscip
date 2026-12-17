@@ -542,9 +542,11 @@ class ParameterBank:
 
     def _batch_to_array(self, batch: Batch) -> np.ndarray:
         blocks = []
-        for name, _ in self._sampled_params():
+        for name, p in self._sampled_params():
             col = np.asarray(batch.columns[name], dtype=float)
-            blocks.append(col.reshape(len(batch), -1))
+            # An explicit width: reshape(0, -1) fails for an empty batch.
+            width = p.size if isinstance(p, IndependentVectorParameter) else 1
+            blocks.append(col.reshape(len(batch), width))
         if not blocks:
             return np.empty((len(batch), 0))
         return np.hstack(blocks)

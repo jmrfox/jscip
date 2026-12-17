@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `to_array`, and `sample`/`design` in `array_mode`, return an empty
+  `(0, dim)` array for zero rows, for example when the constraints reject
+  every point of a design. They used to raise `ValueError`.
+
 ## 0.2.0 (unreleased)
 
 The foundations release: real priors, reproducible and fast sampling, unit-cube
