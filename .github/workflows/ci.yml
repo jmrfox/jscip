@@ -16,9 +16,9 @@ jobs:
       - name: Install ruff
         run: python -m pip install -U ruff
       - name: Run ruff linter
-        run: ruff check jscip/ test/
+        run: ruff check jscip/ test/ examples/
       - name: Run ruff formatter check
-        run: ruff format --check jscip/ test/
+        run: ruff format --check jscip/ test/ examples/
 
   type-check:
     runs-on: ubuntu-latest
@@ -49,9 +49,11 @@ jobs:
         run: |
           python -m pip install -U pip
           pip install -U pytest
-          pip install .
+          pip install ".[yaml]"
       - name: Run tests
         run: pytest -v
+      - name: Run examples
+        run: for f in examples/*.py; do python "$f" > /dev/null; done
 
   build:
     runs-on: ubuntu-latest
