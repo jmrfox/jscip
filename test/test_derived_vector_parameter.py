@@ -37,15 +37,11 @@ def test_derived_vector_parameter_invalid_output_shape():
         DerivedVectorParameter(function=compute_vector, output_shape=[2])
 
     # Non-positive dimension
-    with pytest.raises(
-        ValueError, match="output_shape must contain positive integers"
-    ):
+    with pytest.raises(ValueError, match="output_shape must contain positive integers"):
         DerivedVectorParameter(function=compute_vector, output_shape=(0,))
 
     # Non-integer dimension
-    with pytest.raises(
-        ValueError, match="output_shape must contain positive integers"
-    ):
+    with pytest.raises(ValueError, match="output_shape must contain positive integers"):
         DerivedVectorParameter(function=compute_vector, output_shape=(2.5,))
 
 
@@ -96,12 +92,8 @@ def test_derived_vector_parameter_non_array_output():
 
 def test_derived_vector_parameter_in_parameter_bank():
     """Test using DerivedVectorParameter in a ParameterBank."""
-    x = IndependentScalarParameter(
-        value=1.0, is_sampled=True, range=(0.0, 10.0)
-    )
-    y = IndependentScalarParameter(
-        value=2.0, is_sampled=True, range=(0.0, 10.0)
-    )
+    x = IndependentScalarParameter(value=1.0, is_sampled=True, range=(0.0, 10.0))
+    y = IndependentScalarParameter(value=2.0, is_sampled=True, range=(0.0, 10.0))
 
     def position_vector(p):
         return np.array([p["x"], p["y"]])

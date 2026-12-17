@@ -1,11 +1,12 @@
 """Tests for the new hypergrid integration in ParameterBank."""
 
-import pytest
 import numpy as np
+import pytest
+
 from jscip import (
+    DerivedScalarParameter,
     IndependentScalarParameter,
     ParameterBank,
-    DerivedScalarParameter,
 )
 
 

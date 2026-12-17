@@ -1,6 +1,6 @@
 [project]
 name = "jscip"
-version = "0.1.0"
+version = "0.2.0"
 description = "Framework for managing numerical parameters with optional sampling and constraints."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -21,6 +21,8 @@ dev = [
     "mypy>=1.19.1",
     "pandas-stubs>=2.0.0",
     "pre-commit>=4.0.0",
+    "pyyaml>=6.0",
+    "types-pyyaml>=6.0",
 ]
 
 [build-system]
@@ -33,11 +35,16 @@ packages = ["jscip"]
 [project.scripts]
 test = "pytest:main"
 
+[project.optional-dependencies]
+yaml = [
+    "pyyaml>=6.0",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["test"]
 
 [tool.ruff]
-line-length = 79
+line-length = 88
 target-version = "py312"
 
 [tool.ruff.lint]
@@ -80,6 +87,10 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = "pandas.*"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "yaml.*"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

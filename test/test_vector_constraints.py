@@ -40,9 +40,7 @@ def test_vector_norm_constraint():
     def norm_less_than_5(p):
         return np.linalg.norm(p["vec"]) < 5.0
 
-    bank = ParameterBank(
-        parameters={"vec": vec}, constraints=[norm_less_than_5]
-    )
+    bank = ParameterBank(parameters={"vec": vec}, constraints=[norm_less_than_5])
 
     sample = bank.sample()
     assert np.linalg.norm(sample["vec"]) < 5.0
@@ -58,9 +56,7 @@ def test_vector_sum_constraint():
     def sum_less_than_10(p):
         return np.sum(p["vec"]) < 10.0
 
-    bank = ParameterBank(
-        parameters={"vec": vec}, constraints=[sum_less_than_10]
-    )
+    bank = ParameterBank(parameters={"vec": vec}, constraints=[sum_less_than_10])
 
     sample = bank.sample()
     assert np.sum(sample["vec"]) < 10.0
@@ -68,9 +64,7 @@ def test_vector_sum_constraint():
 
 def test_cross_parameter_vector_constraint():
     """Test constraint involving multiple parameters including vectors."""
-    scalar = IndependentScalarParameter(
-        value=2.0, is_sampled=True, range=(1.0, 5.0)
-    )
+    scalar = IndependentScalarParameter(value=2.0, is_sampled=True, range=(1.0, 5.0))
     vec = IndependentVectorParameter(
         value=[1.0, 1.0], is_sampled=True, range=(0.0, 10.0)
     )
@@ -151,9 +145,7 @@ def test_vector_range_constraint():
     def elements_in_range(p):
         return np.all((p["vec"] >= 3.0) & (p["vec"] <= 7.0))
 
-    bank = ParameterBank(
-        parameters={"vec": vec}, constraints=[elements_in_range]
-    )
+    bank = ParameterBank(parameters={"vec": vec}, constraints=[elements_in_range])
 
     sample = bank.sample()
     assert np.all((sample["vec"] >= 3.0) & (sample["vec"] <= 7.0))
@@ -170,9 +162,7 @@ def test_vector_monotonic_constraint():
         v = p["vec"]
         return np.all(v[1:] > v[:-1])
 
-    bank = ParameterBank(
-        parameters={"vec": vec}, constraints=[monotonic_increasing]
-    )
+    bank = ParameterBank(parameters={"vec": vec}, constraints=[monotonic_increasing])
 
     sample = bank.sample()
     v = sample["vec"]
@@ -226,9 +216,7 @@ def test_vector_constraint_rejection_sampling():
 
 def test_vector_constraint_with_scalar():
     """Test mixed scalar and vector constraints."""
-    scalar = IndependentScalarParameter(
-        value=5.0, is_sampled=True, range=(0.0, 10.0)
-    )
+    scalar = IndependentScalarParameter(value=5.0, is_sampled=True, range=(0.0, 10.0))
     vec = IndependentVectorParameter(
         value=[1.0, 2.0], is_sampled=True, range=(0.0, 10.0)
     )

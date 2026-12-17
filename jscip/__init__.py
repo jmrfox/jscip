@@ -1,6 +1,10 @@
+"""jscip: parameters for scientific models, with priors, sampling and designs."""
+
 from importlib.metadata import PackageNotFoundError, version
 
-from .parameter_bank import ParameterBank
+from .bank import ConstraintSamplingError, ParameterBank
+from .constraints import Constraint
+from .expressions import Expression
 from .parameter_set import ParameterSet
 from .parameters import (
     DerivedParameter,
@@ -12,17 +16,20 @@ from .parameters import (
 )
 
 __all__ = [
+    "Constraint",
+    "ConstraintSamplingError",
+    "DerivedParameter",
+    "DerivedScalarParameter",
+    "DerivedVectorParameter",
+    "Expression",
+    "IndependentParameter",
     "IndependentScalarParameter",
     "IndependentVectorParameter",
-    "ParameterSet",
-    "DerivedScalarParameter",
     "ParameterBank",
-    "IndependentParameter",
-    "DerivedParameter",
-    "DerivedVectorParameter",
+    "ParameterSet",
 ]
 
 try:
     __version__ = version("jscip")
-except PackageNotFoundError:
-    __version__ = "0.1.0"
+except PackageNotFoundError:  # pragma: no cover
+    __version__ = "0.2.0"

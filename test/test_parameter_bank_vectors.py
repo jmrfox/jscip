@@ -13,9 +13,7 @@ from jscip import (
 
 def test_parameter_bank_with_vector_parameter():
     """Test creating a ParameterBank with a vector parameter."""
-    scalar = IndependentScalarParameter(
-        value=1.0, is_sampled=True, range=(0.0, 2.0)
-    )
+    scalar = IndependentScalarParameter(value=1.0, is_sampled=True, range=(0.0, 2.0))
     vector = IndependentVectorParameter(
         value=[1.0, 2.0, 3.0], is_sampled=True, range=(0.0, 5.0)
     )
@@ -34,9 +32,7 @@ def test_parameter_bank_vector_names():
     v2 = IndependentVectorParameter(
         value=[3.0, 4.0, 5.0], is_sampled=True, range=(0.0, 10.0)
     )
-    s1 = IndependentScalarParameter(
-        value=1.0, is_sampled=True, range=(0.0, 2.0)
-    )
+    s1 = IndependentScalarParameter(value=1.0, is_sampled=True, range=(0.0, 2.0))
 
     bank = ParameterBank(parameters={"v1": v1, "v2": v2, "s1": s1})
 
@@ -46,9 +42,7 @@ def test_parameter_bank_vector_names():
 
 def test_parameter_bank_lower_upper_bounds_with_vectors():
     """Test lower_bounds and upper_bounds with vector parameters."""
-    scalar = IndependentScalarParameter(
-        value=1.0, is_sampled=True, range=(0.0, 2.0)
-    )
+    scalar = IndependentScalarParameter(value=1.0, is_sampled=True, range=(0.0, 2.0))
     vector = IndependentVectorParameter(
         value=[1.0, 2.0], is_sampled=True, range=(0.0, 5.0)
     )
@@ -78,13 +72,9 @@ def test_parameter_bank_bounds_with_elementwise_vector_ranges():
 
 def test_parameter_bank_mixed_scalar_vector():
     """Test ParameterBank with mixed scalar and vector parameters."""
-    s1 = IndependentScalarParameter(
-        value=1.0, is_sampled=True, range=(0.0, 2.0)
-    )
+    s1 = IndependentScalarParameter(value=1.0, is_sampled=True, range=(0.0, 2.0))
     s2 = IndependentScalarParameter(value=3.0, is_sampled=False)
-    v1 = IndependentVectorParameter(
-        value=[1.0, 2.0], is_sampled=True, range=(0.0, 5.0)
-    )
+    v1 = IndependentVectorParameter(value=[1.0, 2.0], is_sampled=True, range=(0.0, 5.0))
     v2 = IndependentVectorParameter(value=[3.0, 4.0, 5.0], is_sampled=False)
 
     bank = ParameterBank(parameters={"s1": s1, "s2": s2, "v1": v1, "v2": v2})
@@ -100,9 +90,7 @@ def test_parameter_bank_copy_with_vectors():
     vector = IndependentVectorParameter(
         value=[1.0, 2.0, 3.0], is_sampled=True, range=(0.0, 5.0)
     )
-    scalar = IndependentScalarParameter(
-        value=1.0, is_sampled=True, range=(0.0, 2.0)
-    )
+    scalar = IndependentScalarParameter(value=1.0, is_sampled=True, range=(0.0, 2.0))
 
     bank = ParameterBank(parameters={"vector": vector, "scalar": scalar})
     copy = bank.copy()
@@ -142,9 +130,7 @@ def test_parameter_bank_with_derived_and_vectors():
 
     distance = DerivedScalarParameter(compute_distance)
 
-    bank = ParameterBank(
-        parameters={"position": position, "distance": distance}
-    )
+    bank = ParameterBank(parameters={"position": position, "distance": distance})
 
     assert len(bank) == 2
     assert bank.vector_names == ["position"]
@@ -174,9 +160,7 @@ def test_parameter_bank_invalid_parameter_type():
 
 def test_parameter_bank_multiple_vectors_different_shapes():
     """Test ParameterBank with multiple vectors of different shapes."""
-    v1 = IndependentVectorParameter(
-        value=[1.0, 2.0], is_sampled=True, range=(0.0, 5.0)
-    )
+    v1 = IndependentVectorParameter(value=[1.0, 2.0], is_sampled=True, range=(0.0, 5.0))
     v2 = IndependentVectorParameter(
         value=[3.0, 4.0, 5.0], is_sampled=True, range=(0.0, 10.0)
     )
