@@ -36,6 +36,7 @@ packages = ["jscip"]
 test = "pytest:main"
 
 [project.optional-dependencies]
+cma = ["cma>=4.0"]
 salib = ["salib>=1.5.2"]
 yaml = [
     "pyyaml>=6.0",

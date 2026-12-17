@@ -9,6 +9,7 @@ nav:
   - Adapters:
       - Optuna: adapters/optuna.md
       - pymoo: adapters/pymoo.md
+      - CMA-ES: adapters/cma.md
       - SALib: adapters/salib.md
       - BluePyOpt: adapters/bluepyopt.md
       - DEAP: adapters/deap.md
