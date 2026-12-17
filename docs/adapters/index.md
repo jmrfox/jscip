@@ -12,7 +12,7 @@ An adapter connects a bank to an optimizer or analysis tool. You keep one descri
 | Write your own evolutionary algorithm | Genetic algorithm (GA) | [DEAP](deap.md) | thousands, in parallel |
 | See the trade-off between goals that conflict | Multi-objective (NSGA-II) | [pymoo](pymoo.md), or [Optuna](optuna.md#several-objectives) | hundreds to thousands |
 | Fit one loss over continuous parameters, with runs in parallel batches | CMA-ES | [CMA-ES](cma.md) | hundreds to thousands |
-| Get a distribution over parameters, not one best fit | Simulation-based inference (SBI) | coming | thousands |
+| Get a distribution over parameters, not one best fit | Simulation-based inference (SBI) | [sbi](sbi.md) | thousands |
 | Fit a fast model with no extra package | Differential evolution | [SciPy](../getting-started.md#4-fit), no adapter | thousands |
 
 The numbers are rough. Harder problems and more parameters need more runs.
@@ -25,12 +25,12 @@ Each adapter asks for one function: it takes a `ParameterSet` and returns an err
 
 ## What carries over
 
-| | Optuna | SALib | BluePyOpt | DEAP | pymoo | CMA-ES |
-| --- | --- | --- | --- | --- | --- | --- |
-| Log scale | yes | yes | yes | yes | yes | yes |
-| Whole numbers and bools | yes | yes, rounded | yes, rounded | yes, rounded | yes, rounded | yes |
-| Prior | starting points only | yes | pass your own starting points | starting points only | starting points only | no: starts from `x0`, the default values unless you pass a set |
-| Constraints | cells that break one are not simulated | must be handled first | cells that break one get a penalty | you check them | by how much each is broken | cells that break one are not simulated |
+| | Optuna | SALib | BluePyOpt | DEAP | pymoo | CMA-ES | sbi |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Log scale | yes | yes | yes | yes | yes | yes | yes, with `space="unit"` |
+| Whole numbers and bools | yes | yes, rounded | yes, rounded | yes, rounded | yes, rounded | yes | yes, rounded |
+| Prior | starting points only | yes | pass your own starting points | starting points only | starting points only | no: starts from `x0`, the default values unless you pass a set | yes: it is the prior |
+| Constraints | cells that break one are not simulated | must be handled first | cells that break one get a penalty | you check them | by how much each is broken | cells that break one are not simulated | part of the prior |
 
 An optimizer's search uses the range, not the shape of the prior. The pages say how to start the search from the prior.
 

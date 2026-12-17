@@ -1,0 +1,6 @@
+
+          true    median   90% interval
+gL    1.00e-08  1.07e-08   9.06e-09 to 1.27e-08
+cm    2.00e-10  2.06e-10   1.64e-10 to 2.61e-10
+tau   2.00e-02  1.93e-02   1.69e-02 to 2.18e-02
+All samples satisfy the constraints: True

@@ -28,6 +28,7 @@ pip install "jscip[optuna] @ git+https://github.com/jmrfox/jscip.git"
 | `deap` | [Your own genetic algorithm](adapters/deap.md) |
 | `pymoo` | [Multi-objective optimization](adapters/pymoo.md) (NSGA-II) |
 | `cma` | [CMA-ES](adapters/cma.md) fits |
+| `sbi` | [Simulation-based inference](adapters/sbi.md); install PyTorch first |
 | `yaml` | [Saving banks as YAML](guide/saving.md) |
 
 For several at once, separate them with commas: `jscip[optuna,salib]`.

@@ -25,7 +25,7 @@ Python 3.12 or later. jscip is not on PyPI, so install it from GitHub:
 pip install "jscip @ git+https://github.com/jmrfox/jscip.git"
 ```
 
-Adapters for optimizers and analysis tools are optional extras, for example `pip install "jscip[optuna,salib] @ git+https://github.com/jmrfox/jscip.git"`. The extras are `optuna`, `salib`, `bluepyopt`, `deap`, `pymoo`, `cma` and `yaml`.
+Adapters for optimizers and analysis tools are optional extras, for example `pip install "jscip[optuna,salib] @ git+https://github.com/jmrfox/jscip.git"`. The extras are `optuna`, `salib`, `bluepyopt`, `deap`, `pymoo`, `cma`, `sbi` and `yaml`.
 
 ## Example
 

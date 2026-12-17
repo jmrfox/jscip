@@ -5,7 +5,7 @@ Short scripts, each with its output. To run them, clone the repository:
 ```bash
 git clone https://github.com/jmrfox/jscip.git
 cd jscip
-pip install ".[optuna,salib,bluepyopt,pymoo,cma]"
+pip install ".[optuna,salib,bluepyopt,pymoo,cma,sbi]"
 python examples/basics.py
 ```
 
@@ -209,6 +209,20 @@ NSGA-II finds the Pareto front between two goals that conflict. [Adapter page](a
 
 ```text title="Example output"
 --8<-- "examples/output/pymoo_rate_energy.txt"
+```
+
+### sbi: infer a passive membrane
+
+A posterior distribution over conductance and capacitance from one noisy recording. Takes about half a minute. [Adapter page](adapters/sbi.md).
+
+??? example "examples/sbi_passive_membrane.py"
+
+    ```python
+    --8<-- "examples/sbi_passive_membrane.py"
+    ```
+
+```text title="Example output"
+--8<-- "examples/output/sbi_passive_membrane.txt"
 ```
 
 ## The shared models
