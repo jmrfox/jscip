@@ -67,8 +67,9 @@ Every prior works except `mvnormal` vectors, whose elements are correlated. SALi
 
 - The indices describe the model's response **over the prior**. A wider range gives a parameter more influence.
 - A `scale="log"` parameter with its default prior is analysed in log space: equal steps of the design multiply the parameter by equal factors. The values in the table stay in natural units.
-- Morris effects (`mu`, `mu_star`) are the change in output per unit of prior quantile, that is from the prior's lowest value to its highest. They are in the output's units for every parameter, so a conductance and a voltage compare directly.
-- Morris designs include the very edge of each prior, so every parameter needs finite bounds. The adapter asks for a `range` when one is missing.
+- Morris effects (`mu`, `mu_star`) are changes in output over part of a prior's quantile range, scaled up to the full range. They are in the output's units for every parameter, so a conductance and a voltage compare directly.
+- The exception is int and bool parameters with few values. Their whole jump happens within one Morris step, so their `mu`, `mu_star` and `sigma` come out too large: 1.5 times for a bool by default, and more with a higher `num_levels`. `sample` warns about those with fewer than 20 values. An effect near zero can still be trusted, so screening works, but compare them with other parameters using `"sobol"`.
+- Morris designs include the very edge of each prior, so every parameter needs finite bounds. The adapter asks for a `range` when one is missing. A range that starts at 0 gives rows where the parameter is exactly 0, so use a positive lower bound if your model or a derived parameter divides by it.
 - Int and bool parameters get whole values. Neighbouring design points may then share a value, so use more samples when the range is small.
 
 ## Constraints
@@ -80,9 +81,17 @@ A sensitivity design varies the parameters independently over the whole box, and
 
 ## Keeping samples and outputs together
 
-Sobol, Morris and FAST read meaning from the row order. `sample` stores the method, seed and options in `df.attrs`, and `analyze` rebuilds the design from them and compares it with the table you pass. It raises if rows were dropped, sorted or edited, if the bank changed, or if `Y` has the wrong length, a different index or non-finite values. It can't detect a plain array `Y` in the wrong order.
+Sobol, Morris and FAST read meaning from the row order. `sample` stores the method, seed and options in `df.attrs`, and `analyze` rebuilds the design from them and compares it with the table you pass. It raises if rows were dropped or sorted, if a sampled or fixed value differs from the bank's, or if `Y` has the wrong length, a different index or non-finite values. It also raises if `Y` is constant, because there is no variance to explain (Morris returns zeros instead). It can't detect a plain array `Y` in the wrong order, or a change to a derived parameter.
 
-`df.attrs` survives pickling, but not CSV. After reading a CSV file, call `sample` again with the same bank, method, `n`, seed and options to get the design back. This needs an explicit `seed`, and the same SALib version if its sampler has changed.
+`df.attrs` survives pickling, but not CSV. After reading a CSV file, take the `attrs` from a new call with the same bank, method, `n`, seed and options:
+
+```python
+saved = pd.read_csv("samples.csv")
+saved.attrs = salib.sample(bank, "sobol", 1024, seed=0).attrs
+salib.analyze(bank, "sobol", saved["v_rest"], saved)     # checks the saved values
+```
+
+This needs an explicit `seed`, and the same SALib version if its sampler has changed. It doesn't work with vector parameters, which CSV stores as text; use pickle for those.
 
 ## Calling SALib yourself
 
@@ -97,7 +106,7 @@ df = bank.array_to_dataframe(sobol.sample(problem, 256))
 
 Analyse such a table with SALib too: this adapter's `analyze` only accepts tables from its own `sample`.
 
-SALib has no equivalent for some priors, such as gamma, truncated lognormal, and any int or bool parameter. `to_salib_problem` raises for them. Use `space="unit"` instead, and map SALib's points with `from_salib_unit(bank, u)`.
+SALib has no equivalent for some priors, such as gamma, truncated lognormal, and any int or bool parameter. `to_salib_problem` raises for them. Use `space="unit"` instead, and map SALib's points with `from_salib_unit(bank, u)`. It refuses quantiles of exactly 0 or 1 where a prior has no finite edge.
 
 ## Reference
 

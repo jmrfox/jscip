@@ -20,6 +20,8 @@ from jscip.adapters import salib as adapter
 pytest.importorskip("SALib")
 
 S = IndependentScalarParameter
+# neuron_bank has an int parameter with few values; one test checks the warning.
+pytestmark = pytest.mark.filterwarnings("ignore:Morris overstates")
 # method -> a small valid design size
 METHODS = {"sobol": 16, "morris": 8, "fast": 65, "latin": 64}
 
@@ -239,11 +241,49 @@ def test_constraints_need_an_explicit_choice(method):
         warned = adapter.sample(bank, method, n, seed=0, constraints="warn")
     with warnings.catch_warnings():
         warnings.simplefilter("error")
+        warnings.filterwarnings("ignore", "Morris overstates")
         df = adapter.sample(bank, method, n, seed=0, constraints="ignore")
     pd.testing.assert_frame_equal(df, warned)
     assert not bank.is_feasible(df).all()  # no row was dropped
     with pytest.raises(ValueError, match="constraints must be"):
         adapter.sample(bank, method, n, constraints="drop")
+
+
+def test_an_explicit_loguniform_prior_is_log_transformed_once():
+    """Holds whether or not the core reports such a parameter as log-scaled."""
+    p = S(1e-7, is_sampled=True, distribution=stats.loguniform(1e-9, 1e-5))
+    bank = ParameterBank({"g": p})
+    problem = adapter.to_salib_problem(bank)
+    assert problem["dists"] == ["logunif"]
+    np.testing.assert_allclose(problem["bounds"], [[1e-9, 1e-5]], rtol=1e-12)
+    g = adapter.sample(bank, "latin", 400, seed=0).g
+    counts, _ = np.histogram(np.log10(g), bins=[-9, -8, -7, -6, -5])
+    np.testing.assert_allclose(counts, 100, atol=1)
+
+
+def test_morris_warns_about_parameters_with_few_values():
+    bank = ParameterBank(
+        {
+            "flag": S(True, is_sampled=True),
+            "n_seg": S(3, is_sampled=True, range=(1, 9)),
+            "n_syn": S(100, is_sampled=True, range=(1, 500)),
+            "x": S(0.5, is_sampled=True, range=(0.0, 1.0)),
+        }
+    )
+    with pytest.warns(UserWarning, match=r"overstates.*\['flag', 'n_seg'\]"):
+        adapter.sample(bank, "morris", 4, seed=0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        adapter.sample(bank, "latin", 4, seed=0)
+
+
+def test_unit_points_must_be_usable_quantiles():
+    bank = ParameterBank({"E": S(0.0, is_sampled=True, distribution=stats.norm())})
+    with pytest.raises(ValueError, match=r"range to \['E'\]"):
+        adapter.from_salib_unit(bank, np.array([[0.5], [1.0]]))
+    for bad in (-65.0, np.nan):
+        with pytest.raises(ValueError, match=r"in \[0, 1\]"):
+            adapter.from_salib_unit(bank, np.array([[0.5], [bad]]))
 
 
 # ---------------------------------------------------------------- analyze
@@ -340,6 +380,61 @@ def test_pairing_mistakes_are_caught():
     fails("3 non-finite", y=np.r_[np.nan, np.nan, np.inf, y[3:]])
     fails("index", y=pd.Series(y, index=df.index[::-1]))
     fails("calc_second_order=True", second_order=True)
+
+
+def test_changed_fixed_values_are_caught():
+    def bank(f=2e-12, v=(1.0, 2.0)):
+        return ParameterBank(
+            {
+                "x": S(0.5, is_sampled=True, range=(0.0, 1.0)),
+                "f": S(f),
+                "v": IndependentVectorParameter(list(v)),
+                "d": DerivedScalarParameter("x * f"),
+            }
+        )
+
+    df = adapter.sample(bank(), "sobol", 16, seed=0)
+    adapter.analyze(bank(), "sobol", df.x, df)
+    adapter.analyze(bank(), "sobol", df.x, df.drop(columns=["f", "v"]))
+    for other, name in [
+        (bank(f=5e-12), "f"),
+        (bank(v=(1.0, 3.0)), "v"),
+        (bank(v=(1.0, 2.0, 3.0)), "v"),
+    ]:
+        with pytest.raises(ValueError, match=rf"fixed.*\['{name}'\]"):
+            adapter.analyze(other, "sobol", df.x, df)
+    with pytest.raises(ValueError, match=r"fixed.*\['f'\]"):
+        adapter.analyze(bank(), "sobol", df.x, df.assign(f=5e-12))
+
+
+def test_a_csv_table_is_checked_after_restoring_attrs(tmp_path):
+    bank = ParameterBank(
+        {"g": S(1e-8, is_sampled=True, range=(1e-9, 1e-7), scale="log"), "T": S(6.3)}
+    )
+    df = adapter.sample(bank, "sobol", 16, seed=0)
+    expected = adapter.analyze(bank, "sobol", df.g, df)
+    df.to_csv(tmp_path / "s.csv", index=False)
+    saved = pd.read_csv(tmp_path / "s.csv")
+    saved.attrs = adapter.sample(bank, "sobol", 16, seed=0).attrs
+    pd.testing.assert_frame_equal(
+        adapter.analyze(bank, "sobol", saved.g, saved), expected
+    )
+    bank["T"].value = 37.0
+    with pytest.raises(ValueError, match=r"fixed.*\['T'\]"):
+        adapter.analyze(bank, "sobol", saved.g, saved)
+
+
+@pytest.mark.parametrize("value", [0.0, 1.0])
+@pytest.mark.parametrize("method", METHODS)
+def test_constant_output_has_no_variance_to_attribute(method, value):
+    bank = neuron_bank()
+    df = adapter.sample(bank, method, METHODS[method], seed=0)
+    y = np.full(len(df), value)
+    if method == "morris":
+        assert (adapter.analyze(bank, method, y, df) == 0).all(axis=None)
+    else:
+        with pytest.raises(ValueError, match="constant"):
+            adapter.analyze(bank, method, y, df)
 
 
 def test_edits_to_tiny_si_values_are_caught():

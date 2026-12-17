@@ -39,6 +39,9 @@ __all__ = ["analyze", "from_salib_unit", "sample", "to_salib_problem"]
 
 Method = Literal["sobol", "morris", "fast", "latin"]
 
+#: Morris warns about int and bool parameters with fewer values than this.
+_FEW_VALUES = 20
+
 #: Key in ``DataFrame.attrs`` holding the design's description.
 ATTRS_KEY = "jscip_salib"
 
@@ -201,6 +204,10 @@ def _through_priors(bank: ParameterBank, u: np.ndarray) -> np.ndarray:
     return np.hstack(columns).astype(float)
 
 
+def _pick(names: list[str], mask: np.ndarray) -> list[str]:
+    return [name for name, m in zip(names, mask, strict=True) if m]
+
+
 def from_salib_unit(bank: ParameterBank, u: np.ndarray) -> pd.DataFrame:
     """Map points of a ``space="unit"`` problem to full parameter sets.
 
@@ -210,7 +217,8 @@ def from_salib_unit(bank: ParameterBank, u: np.ndarray) -> pd.DataFrame:
 
     Args:
         bank: The bank the problem was made from.
-        u: Array of shape ``(n, bank.dim)`` with values in [0, 1].
+        u: Array of shape ``(n, bank.dim)`` with values in [0, 1]. Exactly 0
+            or 1 needs a prior that is finite on that side.
 
     Returns:
         One row per point, with fixed and derived parameters included.
@@ -218,6 +226,17 @@ def from_salib_unit(bank: ParameterBank, u: np.ndarray) -> pd.DataFrame:
     u = np.asarray(u, dtype=float)
     if u.ndim != 2 or u.shape[1] != bank.dim:
         raise ValueError(f"u has shape {u.shape}; expected (n, {bank.dim}).")
+    if not ((u >= 0) & (u <= 1)).all():
+        raise ValueError("u must hold quantiles in [0, 1].")
+    at_edge = ((u == 0) & np.isinf(bank.lower_bounds)) | (
+        (u == 1) & np.isinf(bank.upper_bounds)
+    )
+    if at_edge.any():
+        unbounded = _pick(bank.dim_names, at_edge.any(axis=0))
+        raise ValueError(
+            "The design has points at the very edge of each prior, which must "
+            f"be finite: give a range to {unbounded}."
+        )
     return bank.array_to_dataframe(_through_priors(bank, u))
 
 
@@ -283,6 +302,14 @@ def sample(
         ValueError: For constraints (see above), ``mvnormal`` vectors, or a
             design that reaches the edge of a prior with no finite edge, as
             ``"morris"`` does. Give that parameter a range.
+
+    Warns:
+        UserWarning: For ``"morris"`` with int or bool parameters that have
+            fewer than 20 values. SALib divides each change in output by the
+            step in quantile, but such a parameter makes its whole jump within
+            one step. Its effects come out too large (1.5 times for a bool
+            with the default ``num_levels=4``, more with more levels), and so
+            does its ``sigma``.
     """
     _check_method(method)
     if constraints not in ("raise", "warn", "ignore"):
@@ -308,21 +335,18 @@ def sample(
     salib_seed = _salib_seed(seed)
     u = _unit_design(bank, method, size, salib_seed, options)
 
-    at_edge = ((u <= 0) & np.isinf(bank.lower_bounds)) | (
-        (u >= 1) & np.isinf(bank.upper_bounds)
-    )
-    if at_edge.any():
-        unbounded = [
-            name
-            for name, bad in zip(bank.dim_names, at_edge.any(axis=0), strict=True)
-            if bad
-        ]
-        raise ValueError(
-            f"This {method!r} design has points at the very edge of each prior, "
-            f"which must be finite: give a range to {unbounded}."
-        )
-
     df = from_salib_unit(bank, u)
+    if method == "morris":
+        n_values = bank.upper_bounds - bank.lower_bounds + 1
+        few = _pick(bank.dim_names, bank.integer_mask & (n_values < _FEW_VALUES))
+        if few:
+            warnings.warn(
+                "Morris overstates the effects and sigma of int and bool "
+                f"parameters with few values: {few}. Compare them with other "
+                'parameters using "sobol".',
+                UserWarning,
+                stacklevel=2,
+            )
     if bank.constraints and constraints == "warn":
         infeasible = int((~bank.is_feasible(df)).sum())
         if infeasible:
@@ -342,6 +366,26 @@ def sample(
 
 
 # ---------------------------------------------------------------- analyze
+
+
+def _changed_fixed(bank: ParameterBank, samples: pd.DataFrame) -> list[str]:
+    """Fixed parameters whose column in ``samples`` is not the bank's value."""
+    changed = []
+    for name in bank.independent_names:
+        if name in bank.sampled or name not in samples.columns:
+            continue
+        value = np.asarray(bank.get_value(name), dtype=float)
+        column = samples[name].to_numpy()
+        if value.ndim:
+            same = all(np.shape(row) == value.shape for row in column)
+            column = np.stack(list(column)) if same else column
+        else:
+            same = True
+        if not same or not np.allclose(
+            column.astype(float), value, rtol=1e-9, atol=0, equal_nan=True
+        ):
+            changed.append(name)
+    return changed
 
 
 def _rebuild_design(
@@ -373,10 +417,16 @@ def _rebuild_design(
             "dropped, reordered or edited, or the bank or the SALib version "
             "changed since sample()."
         )
+    changed = _changed_fixed(bank, samples)
+    if changed:
+        raise ValueError(
+            f"The fixed parameters {changed} have different values in the samples "
+            "and in the bank. Use the bank that the samples were made with."
+        )
     return u, info
 
 
-def _check_outputs(Y: Any, samples: pd.DataFrame) -> np.ndarray:
+def _check_outputs(method: str, Y: Any, samples: pd.DataFrame) -> np.ndarray:
     if isinstance(Y, pd.Series) and not Y.index.equals(samples.index):
         raise ValueError("Y's index differs from the samples' index.")
     y = np.asarray(Y, dtype=float)
@@ -390,6 +440,11 @@ def _check_outputs(Y: Any, samples: pd.DataFrame) -> np.ndarray:
         raise ValueError(
             f"Y has {bad} non-finite values. The analysis needs every row, so "
             "give failed runs a finite value that makes sense for the output."
+        )
+    if method != "morris" and (y == y[0]).all():
+        raise ValueError(
+            f"Y is constant ({y[0]:g}), so it has no variance to attribute to "
+            "the parameters."
         )
     return y
 
@@ -410,10 +465,13 @@ def analyze(
         bank: The bank given to :func:`sample`.
         method: The method given to :func:`sample`. ``"latin"`` samples are
             analysed with RBD-FAST (first-order indices only).
-        Y: One finite output per row of ``samples``, in the same order.
+        Y: One finite output per row of ``samples``, in the same order. It
+            must vary, except for ``"morris"``.
         samples: The table from :func:`sample`. Added columns are fine. The
-            design is rebuilt and compared with it, so dropped, reordered or
-            edited rows raise instead of giving wrong indices.
+            design is rebuilt and compared with it, so dropped or reordered
+            rows, and sampled or fixed values that differ from the bank's,
+            raise instead of giving wrong indices. Derived values are not
+            compared.
         second_order: Return the pairwise Sobol indices instead. Needs
             samples made with ``calc_second_order=True``.
         seed: Seed for the bootstrap confidence intervals. By default they
@@ -428,9 +486,10 @@ def analyze(
         Columns are ``S1``, ``S1_conf``, ``ST`` and ``ST_conf`` for
         ``"sobol"`` and ``"fast"``, ``S1`` and ``S1_conf`` for ``"latin"``,
         and ``mu``, ``mu_star``, ``sigma`` and ``mu_star_conf`` for
-        ``"morris"``, whose effects are per unit of prior quantile (from the
-        prior's lowest value to its highest). With ``second_order``, one row per pair of dimensions with
-        columns ``S2`` and ``S2_conf``.
+        ``"morris"``, whose effects are the change in output over part of the
+        prior's quantile range, scaled up to the full range 0 to 1. With
+        ``second_order``, one row per pair of dimensions with columns ``S2``
+        and ``S2_conf``.
     """
     _check_method(method)
     _, module, takes_x, shared = _METHODS[method]
@@ -438,7 +497,7 @@ def analyze(
     if clash:
         raise ValueError(f"{clash} belong to the design: pass them to sample().")
     u, info = _rebuild_design(bank, method, samples)
-    y = _check_outputs(Y, samples)
+    y = _check_outputs(method, Y, samples)
     if second_order and not info["options"].get("calc_second_order"):
         raise ValueError(
             'second_order needs samples made with sample(bank, "sobol", ..., '
