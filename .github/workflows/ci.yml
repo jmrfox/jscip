@@ -99,6 +99,24 @@ jobs:
       - name: Run example
         run: python examples/salib_sensitivity.py
 
+  adapter-bluepyopt-deap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: |
+          python -m pip install -U pip
+          pip install -U pytest
+          pip install ".[bluepyopt,deap]"
+          python -c "import bluepyopt, deap"  # the tests skip without them
+      - name: Run adapter tests
+        run: pytest -v test/test_adapter_bluepyopt.py test/test_adapter_deap.py
+      - name: Run adapter example
+        run: python examples/bluepyopt_passive_cell.py
+
   build:
     runs-on: ubuntu-latest
     steps:

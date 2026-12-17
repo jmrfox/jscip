@@ -33,6 +33,8 @@ YAML support is an optional extra: `pip install ".[yaml]"`.
 
 [SALib](adapters/salib.md) sensitivity analysis over a bank: `pip install ".[salib]"`.
 
+Genetic algorithms over a bank: [BluePyOpt](adapters/bluepyopt.md) with `pip install ".[bluepyopt]"`, or [DEAP](adapters/deap.md) with `pip install ".[deap]"`.
+
 This project uses Hatchling as the build backend (configured in `pyproject.toml`).
 
 ## Quick Start
