@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from .constraints import as_constraint
+from .distributions import is_log_uniform
 from .expressions import CONSTANTS, Expression
 from .parameters import (
     DerivedScalarParameter,
@@ -136,6 +137,9 @@ def _param_from_config(name: str, cfg: dict[str, Any]) -> Any:
     kind = cfg.pop("type", None)
     try:
         if kind == "scalar":
+            if cfg.get("scale") == "linear" and is_log_uniform(cfg.get("distribution")):
+                # jscip 0.2.0 saved this for log-uniform priors by default.
+                del cfg["scale"]
             return IndependentScalarParameter(**cfg)
         if kind == "vector":
             rng = cfg.get("range")

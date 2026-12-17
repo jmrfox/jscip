@@ -39,6 +39,9 @@ kind                keys                    parameter type
 ``uniform``/``loguniform``/``randint`` may omit ``low``/``high`` when the
 parameter has a ``range``. When a parameter has both a distribution and a
 range, the distribution is truncated to the range and renormalized.
+
+A sampled parameter with a log-uniform prior (``loguniform``, or scipy's
+``loguniform``/``reciprocal`` without a ``loc``) has ``scale="log"``.
 """
 
 from __future__ import annotations
@@ -194,6 +197,21 @@ def is_discrete(dist: Any) -> bool:
     return isinstance(getattr(dist, "dist", None), stats.rv_discrete)
 
 
+def is_log_uniform(dist: Any) -> bool:
+    """Whether ``dist`` (a config dict or frozen distribution) is flat in log(x).
+
+    A log-uniform distribution shifted by a non-zero ``loc`` is not.
+    """
+    if isinstance(dist, dict):
+        if dist.get("kind") == "loguniform":
+            return True
+        if dist.get("kind") != "scipy":
+            return False
+        dist = frozen_from_config(dist, None)
+    name = getattr(getattr(dist, "dist", None), "name", "")
+    return name in ("loguniform", "reciprocal") and _loc(dist) == 0
+
+
 def check_kind_matches_type(kind: str, param_type: ParamType) -> None:
     """Reject distributions that cannot produce values of ``param_type``."""
     if kind in _BOOL_ONLY and param_type != "bool":
@@ -233,10 +251,8 @@ class ScalarPrior:
                 f"Distribution {dist!r} has invalid parameters (for example a "
                 "scale <= 0): its support is undefined."
             )
-        name = getattr(getattr(dist, "dist", None), "name", "")
-        self._flat = name == "uniform"
-        # The closed form below is for an unshifted log-uniform only.
-        self._log_flat = name in ("loguniform", "reciprocal") and _loc(dist) == 0
+        self._flat = getattr(getattr(dist, "dist", None), "name", "") == "uniform"
+        self._log_flat = is_log_uniform(dist)
         if range_ is None:
             low, high = support_low, support_high
         else:

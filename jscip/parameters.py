@@ -28,6 +28,7 @@ from .distributions import (
     check_kind_matches_type,
     config_from_frozen,
     frozen_from_config,
+    is_log_uniform,
 )
 from .expressions import Expression
 
@@ -290,10 +291,12 @@ class IndependentScalarParameter(IndependentParameter):
             ``{"kind": "normal", "loc": 0, "scale": 1}`` or a frozen
             ``scipy.stats`` distribution. See :mod:`jscip.distributions` for
             the supported kinds. Bool parameters default to a fair coin.
-        scale: ``"linear"`` (default) or ``"log"``. A log-scale parameter
-            must be positive. Its default prior is log-uniform, its grid
-            points are log-spaced and :meth:`ParameterBank.to_unit` maps it
-            through ``log10``.
+        scale: ``"linear"`` or ``"log"``. The default is ``"log"`` for a
+            sampled parameter with a log-uniform ``distribution`` (asking for
+            ``"linear"`` there is an error) and ``"linear"`` otherwise. A
+            log-scale parameter must be positive. Its default prior is
+            log-uniform, its grid points are log-spaced and
+            :meth:`ParameterBank.to_unit` maps it through ``log10``.
         grid_points: Number of grid points, an explicit list of points, or
             ``None``. Used by :meth:`ParameterBank.compute_hypergrid` and
             ``design(method="grid")``.
@@ -314,7 +317,7 @@ class IndependentScalarParameter(IndependentParameter):
         is_sampled: bool = False,
         range: Sequence[float] | None = None,
         distribution: dict[str, Any] | Any | None = None,
-        scale: Scale = "linear",
+        scale: Scale | None = None,
         grid_points: int | Sequence[float] | None = None,
         grid_scale: Scale | None = None,
         param_type: ParamType | None = None,
@@ -325,11 +328,21 @@ class IndependentScalarParameter(IndependentParameter):
         value = self._apply_type_constraint(value)
         range_ = self._normalize_range(range)
         self._validate_value_and_range(value, range_)
-        _check_scale(scale)
         self._value = value
         self._range = range_
-        self._scale: Scale = scale
         self._distribution = distribution
+        self._log_uniform = (
+            is_sampled and self._param_type == "float" and is_log_uniform(distribution)
+        )
+        if scale is None:
+            scale = "log" if self._log_uniform else "linear"
+        _check_scale(scale)
+        if self._log_uniform and scale == "linear":
+            raise ValueError(
+                "A log-uniform distribution needs scale='log'; leave out scale, "
+                "or use another distribution for a linear scale."
+            )
+        self._scale: Scale = scale
         self._check_scale_fits()
         self._grid_scale: Scale | None = grid_scale
         self._prior = self._build_prior()
@@ -476,8 +489,15 @@ class IndependentScalarParameter(IndependentParameter):
             return
         if self._param_type != "float":
             raise ValueError("scale='log' needs a float parameter.")
-        if self._value <= 0 or (self._range is not None and self._range[0] <= 0):
+        if self._value <= 0 or not self._range_allows_log():
             raise ValueError("scale='log' needs a positive value and range.")
+
+    def _range_allows_log(self) -> bool:
+        """Whether the bounds are positive, as far as the range decides them.
+
+        A log-uniform prior has positive bounds even if the range reaches 0.
+        """
+        return self._range is None or self._range[0] > 0 or self._log_uniform
 
     def _validate_grid_config(
         self,
@@ -505,12 +525,12 @@ class IndependentScalarParameter(IndependentParameter):
         if grid_scale not in ("linear", "log"):
             raise ValueError("grid_scale must be 'linear' or 'log'.")
         if grid_scale == "log" and grid_points is not None:
-            if isinstance(grid_points, int) and self._range is not None:
-                if self._range[0] <= 0 or self._range[1] <= 0:
+            if isinstance(grid_points, int):
+                if not self._range_allows_log():
                     raise ValueError(
                         "Range must be positive for logarithmic grid scaling."
                     )
-            elif not isinstance(grid_points, int):
+            else:
                 if any(x <= 0 for x in grid_points):
                     raise ValueError(
                         "Grid points must be positive for logarithmic scaling."
@@ -863,7 +883,10 @@ class IndependentVectorParameter(IndependentParameter):
         self._value = self._validate_and_convert_value(temp_value)
         self._range = self._validate_and_convert_range(range, self._shape[0])
         if distribution not in ("uniform", "mvnormal"):
-            raise ValueError("distribution must be 'uniform' or 'mvnormal'")
+            raise ValueError(
+                "distribution must be 'uniform' or 'mvnormal' (for a log-uniform "
+                "vector use 'uniform' with scale='log')"
+            )
         self._distribution: Literal["uniform", "mvnormal"] = distribution
         _check_scale(scale)
         self._scale: Scale = scale

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Changed
+
+- **A log-uniform prior now implies `scale="log"`.** This covers
+  `{"kind": "loguniform"}` and scipy's `loguniform`/`reciprocal` without a
+  `loc`, on a sampled scalar parameter. Before, `scale` stayed `"linear"`, so
+  `to_unit`/`from_unit`, `log_scale_mask` and default grid spacing treated
+  the parameter as linear, and optimizers barely searched its small values.
+  Samples, Sobol/LHS/Halton designs and `log_prob` do not change. An explicit
+  `scale="linear"` with such a prior is an error, and the default `value`
+  must be positive. Files saved by 0.2.0 still load, with the log scale. For
+  a linear grid, pass `grid_scale="linear"`.
+
 ### Added
 
 - **Optuna adapter** (`jscip.adapters.optuna`, `pip install "jscip[optuna]"`):
