@@ -488,6 +488,44 @@ class ParameterBank:
         out = self._constraint_matrix(batch)
         return out[0] if single else out
 
+    def constraint_violations(self, x: Any) -> np.ndarray:
+        """How far each parameter set is from satisfying each constraint.
+
+        Optimizers that handle constraints ``g(x) <= 0`` can use these
+        directly. A value is ``<= 0`` exactly where
+        :meth:`evaluate_constraints` is True, and positive elsewhere.
+
+        Expression strings (also inside a :class:`~jscip.Constraint`) give
+        real amounts, in the units of the expression:
+
+        * ``a < b`` and ``a <= b`` give ``a - b``; ``a > b`` and ``a >= b``
+          give ``b - a``; ``a == b`` gives ``abs(a - b)``.
+        * ``and`` and chains such as ``0 < a < b`` give the largest amount,
+          ``or`` the smallest, and ``not`` flips the comparison.
+        * Anything else (``a != b``, a conditional, a function call used as a
+          condition) gives 1 when violated and 0 when satisfied.
+
+        Python callables, vectorized or not, only answer yes or no, so they
+        also give 1 or 0. An amount that cannot be computed (NaN) on a
+        violated row is ``inf``.
+
+        Args:
+            x: Anything :meth:`log_prob` accepts.
+
+        Returns:
+            Float array of shape ``(n, n_constraints)``, or
+            ``(n_constraints,)`` for a single set. Ranges and priors are not
+            checked here.
+        """
+        batch, single = self._to_batch(x)
+        out = np.zeros((len(batch), len(self.constraints)))
+        if len(batch):
+            order = self._present_order(batch)
+            scope = set(self.parameters)
+            for j, c in enumerate(self.constraints):
+                out[:, j] = as_constraint(c).violation(batch, order, scope)
+        return out[0] if single else out
+
     def is_feasible(self, x: Any) -> Any:
         """Whether each parameter set satisfies every constraint.
 

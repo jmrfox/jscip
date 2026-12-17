@@ -90,6 +90,22 @@ class Constraint:
             )
         return mask.astype(bool)
 
+    def violation(
+        self, batch: Batch, order: list[str], scope: Collection[str] | None = None
+    ) -> np.ndarray:
+        """Violation amount per row; ``<= 0`` exactly where :meth:`evaluate` holds."""
+        ok = self.evaluate(batch, order, scope)
+        if not isinstance(self.function, Expression):
+            return np.where(ok, 0.0, 1.0)
+        with np.errstate(invalid="ignore"):  # inf - inf is handled below
+            raw = self.function.violation_batch(batch.columns, len(batch), scope)
+        # A strict "a < b" at a == b has amount 0 but is violated, so use the
+        # smallest positive float there. Undefined (NaN) amounts are inf.
+        raw = np.asarray(raw, dtype=float)
+        bad = np.where(np.isnan(raw), np.inf, np.maximum(raw, np.finfo(float).tiny))
+        good = np.where(np.isnan(raw), 0.0, np.minimum(raw, 0.0))
+        return np.where(ok, good, bad)
+
 
 def _check_bool(value: Any) -> bool:
     if not isinstance(value, (bool, np.bool_)):
