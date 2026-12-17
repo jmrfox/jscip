@@ -7,7 +7,6 @@ Expected output: the loaded bank draws the same samples, and the skipped
 function is listed as missing until it is added back.
 """
 
-import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -44,7 +43,7 @@ try:
 except ValueError as e:
     print("2. Functions cannot be saved:", str(e).split(":")[0])
 
-logging.disable(logging.WARNING)  # to_json also logs what it leaves out
+# to_json also logs a warning (on stderr) naming what it leaves out.
 loaded = ParameterBank.from_json(bank.to_json(callables="skip"))
 print("3. With callables='skip':", loaded.names)
 loaded.add_parameter("is_slow", DerivedScalarParameter(slow_cell))

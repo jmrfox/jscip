@@ -20,7 +20,7 @@ All three take ``space``, and all three need the same one:
 
 Columns of ``theta`` follow :attr:`~jscip.ParameterBank.dim_names`.
 
-Importing this module needs PyTorch: ``pip install jscip[sbi]``.
+Importing this module needs PyTorch and the ``sbi`` extra.
 """
 
 from __future__ import annotations

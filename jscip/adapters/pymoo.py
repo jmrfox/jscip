@@ -16,27 +16,26 @@ sampled parameters::
     res = minimize(problem, algorithm, ("n_gen", 50), seed=1)
     front = result_to_dataframe(bank, res)
 
-Variables
-    pymoo sees one variable per sampled dimension. With ``space="unit"`` (the
-    default) each one runs from 0 to 1 and :meth:`ParameterBank.from_unit`
-    maps it to a value, in ``log10`` for ``scale="log"`` parameters. With
-    ``space="raw"`` the variables are the values themselves.
+**Variables.** pymoo sees one variable per sampled dimension. With
+``space="unit"`` (the default) each one runs from 0 to 1 and
+:meth:`ParameterBank.from_unit` maps it to a value, in ``log10`` for
+``scale="log"`` parameters. With ``space="raw"`` the variables are the values
+themselves.
 
-Constraints
-    Bank constraints fill pymoo's ``G`` (``<= 0`` is feasible) through
-    :meth:`ParameterBank.constraint_violations`. Expression strings give real
-    amounts (``"a < b"`` gives ``a - b``); Python callables give 1 when
-    violated and 0 when satisfied. Some algorithms, such as MOEA/D, refuse
-    problems with constraints; see ``n_constr_from_bank``.
+**Constraints.** Bank constraints fill pymoo's ``G`` (``<= 0`` is feasible)
+through :meth:`ParameterBank.constraint_violations`. Expression strings give
+real amounts (``"a < b"`` gives ``a - b``); Python callables give 1 when
+violated and 0 when satisfied. Some algorithms, such as MOEA/D, refuse
+problems with constraints; see ``n_constr_from_bank``.
 
-Integers
-    Int and bool parameters are handled by **rounding**, not by pymoo's mixed
-    variables, so pymoo's real-valued algorithms work. The objective, the
-    constraints and :func:`result_to_dataframe` always see whole numbers. Add
-    :class:`IntegerRepair` to the algorithm to round the population as well,
-    so it does not spend evaluations on points that round to the same values.
+**Integers.** Int and bool parameters are handled by **rounding**, not by
+pymoo's mixed variables, so pymoo's real-valued algorithms work. The
+objective, the constraints and :func:`result_to_dataframe` always see whole
+numbers. Add :class:`IntegerRepair` to the algorithm to round the population
+as well, so it does not spend evaluations on points that round to the same
+values.
 
-This module needs pymoo: ``pip install jscip[pymoo]``.
+Needs the ``pymoo`` extra.
 """
 
 from __future__ import annotations

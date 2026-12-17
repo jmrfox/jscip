@@ -5,7 +5,8 @@ Optuna asks for parameters one at a time inside an objective function.
 :class:`~jscip.ParameterBank` and returns the complete ``ParameterSet``, with
 fixed and derived parameters filled in::
 
-    from jscip.adapters.optuna import make_objective, enqueue_design
+    import optuna
+    from jscip.adapters.optuna import enqueue_design, make_objective, suggest
 
     study = optuna.create_study(sampler=optuna.samplers.TPESampler(seed=0))
     enqueue_design(study, bank, 16, seed=0)
@@ -17,7 +18,7 @@ nothing else, so only those carry over from the bank. A normal prior on a
 range is searched as if it were uniform on that range. Use
 :func:`enqueue_design` to start the study from points that follow the prior.
 
-Needs Optuna: ``pip install "jscip[optuna]"``.
+Needs the ``optuna`` extra: ``pip install "jscip[optuna] @ git+https://github.com/jmrfox/jscip.git"``.
 """
 
 from __future__ import annotations

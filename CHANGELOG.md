@@ -19,11 +19,11 @@
 - **New documentation**: getting started, a tutorial, a user guide, an
   adapters overview, an examples gallery and a migration page. CI runs every
   code block and example in it.
-- **Optuna adapter** (`jscip.adapters.optuna`, `pip install "jscip[optuna]"`):
+- **Optuna adapter** (`jscip.adapters.optuna`, the `optuna` extra):
   `suggest`, `make_objective`, `constraints_func`, `enqueue_design` and
   `study_to_dataframe` run Optuna studies over a bank, with constraints,
   multi-objective studies and starting points drawn from the prior.
-- **pymoo adapter** (`jscip.adapters.pymoo`, `pip install "jscip[pymoo]"`):
+- **pymoo adapter** (`jscip.adapters.pymoo`, the `pymoo` extra):
   runs multi-objective optimizers such as NSGA-II on a bank. `BankProblem`
   maps the bank's bounds, log scales and constraints to a pymoo problem,
   `initial_population` starts it from a space-filling design,
@@ -32,25 +32,25 @@
 - `ParameterBank.constraint_violations(x)`: how far each parameter set is
   from satisfying each constraint. Expression strings give real amounts
   (`"a < b"` gives `a - b`); Python callables give 1 or 0.
-- **BluePyOpt adapter** (`pip install "jscip[bluepyopt]"`):
+- **BluePyOpt adapter** (the `bluepyopt` extra):
   `jscip.adapters.bluepyopt.BankEvaluator` turns a bank and an objective
   function into a BluePyOpt evaluator.
-- **DEAP adapter** (`pip install "jscip[deap]"`):
+- **DEAP adapter** (the `deap` extra):
   `jscip.adapters.deap.register_bank` registers a bank's individuals,
   population and bounded operators on a DEAP toolbox.
   `individual_to_instance` and `hof_to_dataframe` read the results of both.
 
-- **CMA-ES adapter** (`jscip.adapters.cma`, `pip install "jscip[cma]"`):
+- **CMA-ES adapter** (`jscip.adapters.cma`, the `cma` extra):
   `minimize` fits a bank's sampled parameters with pycma, `BankCMA` is an
   ask/tell loop for simulations run in parallel batches, and `cma_options`
   sets up your own pycma code. Log scales, int and bool parameters, constraints
   and failed (NaN) simulations are handled.
-- **SALib adapter** (`jscip.adapters.salib`, `pip install "jscip[salib]"`) for
+- **SALib adapter** (`jscip.adapters.salib`, the `salib` extra) for
   global sensitivity analysis. `sample` builds Sobol, Morris, FAST and Latin
   hypercube designs over a bank's priors, and `analyze` returns the indices
   as a `DataFrame` after checking that the samples still match their design.
 
-- **`sbi` adapter** (`jscip.adapters.sbi`, `pip install "jscip[sbi]"`).
+- **`sbi` adapter** (`jscip.adapters.sbi`, the `sbi` extra).
   `to_sbi_prior` turns a bank into a `torch` distribution for
   simulation-based inference, in the parameters' own values or in unit-cube
   coordinates. `make_simulator` wraps a simulator that takes a `ParameterSet`

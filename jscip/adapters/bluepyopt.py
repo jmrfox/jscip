@@ -1,6 +1,6 @@
 """Optimize a :class:`~jscip.ParameterBank` with BluePyOpt.
 
-Needs ``pip install jscip[bluepyopt]``. :class:`BankEvaluator` is a BluePyOpt
+Needs the ``bluepyopt`` extra. :class:`BankEvaluator` is a BluePyOpt
 evaluator built from a bank and an objective function, for
 ``bluepyopt.deapext.optimisations.IBEADEAPOptimisation`` and
 ``DEAPOptimisation``. NEURON is not needed.

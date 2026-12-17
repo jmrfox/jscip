@@ -9,6 +9,8 @@ pip install ".[optuna,salib,bluepyopt,pymoo,cma,sbi]"
 python examples/basics.py
 ```
 
+For `sbi`, install PyTorch first, as the [extras table](getting-started.md#install) says. Otherwise pip may pick a large GPU build.
+
 The first eight need no extras. For a longer walk-through, read the [tutorial](tutorial.md).
 
 ## Start here

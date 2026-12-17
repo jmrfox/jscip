@@ -1,6 +1,6 @@
 """Run DEAP genetic algorithms on a :class:`~jscip.ParameterBank`.
 
-Needs ``pip install jscip[deap]``. :func:`register_bank` sets up a DEAP
+Needs the ``deap`` extra. :func:`register_bank` sets up a DEAP
 toolbox; :func:`individual_to_instance` and :func:`hof_to_dataframe` turn
 individuals back into parameter sets.
 
