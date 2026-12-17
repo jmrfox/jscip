@@ -15,6 +15,7 @@ is missing, or fails if ``DOCS_REQUIRE_ALL=1`` (as in the docs CI job).
 
 import contextlib
 import io
+import logging
 import os
 import re
 import runpy
@@ -73,6 +74,14 @@ def optional_packages():
         if REQUIRE_ALL:
             pytest.fail("stopped early; is an optional package missing?")
         pytest.skip("needs an optional package")
+
+
+@pytest.fixture(autouse=True)
+def restore_logging():
+    """Undo logging changes that docs code makes, such as logging.disable."""
+    disabled = logging.root.manager.disable
+    yield
+    logging.disable(disabled)
 
 
 def assert_same_output(shown: str, printed: str) -> None:
