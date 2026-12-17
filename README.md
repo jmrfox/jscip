@@ -47,6 +47,8 @@ YAML support is an optional extra: `pip install ".[yaml]"`.
 
 Genetic algorithms over a bank: [BluePyOpt](https://jmrfox.github.io/jscip/adapters/bluepyopt/) with `pip install ".[bluepyopt]"`, or [DEAP](https://jmrfox.github.io/jscip/adapters/deap/) with `pip install ".[deap]"`.
 
+Simulation-based inference over a bank with [sbi](https://jmrfox.github.io/jscip/adapters/sbi/): `pip install ".[sbi]"`.
+
 ### For development (editable install)
 
 ```bash

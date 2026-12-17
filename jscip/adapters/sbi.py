@@ -39,6 +39,8 @@ except ImportError as e:
         "`pip install jscip[sbi]`."
     ) from e
 
+from ..parameters import IndependentScalarParameter, IndependentVectorParameter
+
 if TYPE_CHECKING:
     import pandas as pd
 
@@ -49,32 +51,157 @@ __all__ = ["BankPrior", "make_simulator", "samples_to_dataframe", "to_sbi_prior"
 Space = Literal["raw", "unit"]
 
 
-def _bounds(bank: ParameterBank, space: Space) -> tuple[np.ndarray, np.ndarray]:
-    """Float64 bounds of ``theta`` in ``space``; also validates the arguments."""
-    if space not in ("raw", "unit"):
-        raise ValueError(f"space must be 'raw' or 'unit', got {space!r}.")
-    if bank.dim == 0:
-        raise ValueError("The bank has no sampled parameters.")
-    if space == "raw":
-        return bank.lower_bounds, bank.upper_bounds
-    # Raises, naming the parameters, if a dimension has no finite range.
-    bank.from_unit(np.zeros(bank.dim))
-    return np.zeros(bank.dim), np.ones(bank.dim)
+class _ThetaMap:
+    """Converts between ``theta`` and a bank's sampled values, in one space.
 
+    ``x = t`` or, for log-scale dimensions in unit space, ``x = exp(t)``, where
+    ``t = t_low + theta * width``. In raw space ``t`` is ``theta``.
 
-def _to_rows(theta: Any, low: np.ndarray, high: np.ndarray) -> np.ndarray:
-    """``theta`` as a float64 array of shape ``(n, dim)``.
-
-    A value equal to a bound rounded to float32 becomes the bound, so a bound
-    that was rounded outwards still counts as inside.
+    Samplers move through continuous values, so each whole number k of an int or
+    bool dimension owns the cell from k - 0.5 to k + 0.5. The bounds therefore
+    reach half a step past the range, which keeps the end values as likely as
+    their prior says.
     """
-    x: np.ndarray = torch.as_tensor(theta).detach().cpu().double().numpy()
-    if x.ndim == 0 or x.shape[-1] != low.size:
-        raise ValueError(f"theta has shape {x.shape}; expected width {low.size}.")
-    x = x.reshape(x.size // low.size, low.size)
-    for bound in (low, high):
-        x = np.where(x == bound.astype(np.float32), bound, x)
-    return x
+
+    def __init__(self, bank: ParameterBank, space: Space) -> None:
+        if space not in ("raw", "unit"):
+            raise ValueError(f"space must be 'raw' or 'unit', got {space!r}.")
+        if bank.dim == 0:
+            raise ValueError("The bank has no sampled parameters.")
+        self.bank = bank.copy()
+        self.bank.array_mode = True
+        self.space = space
+        self.ints = bank.integer_mask
+        self.x_low, self.x_high = bank.lower_bounds, bank.upper_bounds
+        half = np.where(self.ints, 0.5, 0.0)
+        low, high = self.x_low - half, self.x_high + half
+        if space == "raw":
+            self.low, self.high = low, high
+            self.log = np.zeros(bank.dim, dtype=bool)
+            self.t_low, self.width = np.zeros(bank.dim), np.ones(bank.dim)
+            return
+        # Raises, naming the parameters, if a dimension has no finite range.
+        bank.from_unit(np.zeros(bank.dim))
+        self.low, self.high = np.zeros(bank.dim), np.ones(bank.dim)
+        self.log = bank.log_scale_mask
+        self.t_low = np.where(self.log, np.log(np.where(self.log, low, 1.0)), low)
+        t_high = np.where(self.log, np.log(np.where(self.log, high, 1.0)), high)
+        self.width = t_high - self.t_low
+
+    def rows(self, theta: Any) -> np.ndarray:
+        """``theta`` as a float64 array of shape ``(n, dim)``.
+
+        A value equal to a bound rounded to float32 becomes the bound, so a bound
+        that was rounded outwards still counts as inside.
+        """
+        dim = self.low.size
+        x: np.ndarray = torch.as_tensor(theta).detach().cpu().double().numpy()
+        if x.ndim == 0 or x.shape[-1] != dim:
+            raise ValueError(f"theta has shape {x.shape}; expected width {dim}.")
+        x = x.reshape(x.size // dim, dim)
+        for bound in (self.low, self.high):
+            x = np.where(x == bound.astype(np.float32), bound, x)
+        return x
+
+    def to_theta(self, x: np.ndarray) -> np.ndarray:
+        """Sampled values to ``theta``."""
+        if self.space == "raw":
+            return x
+        cells = (x - self.t_low) / self.width
+        return np.where(self.ints, cells, self.bank.to_unit(x))
+
+    def to_values(self, rows: np.ndarray) -> np.ndarray:
+        """``theta`` inside the bounds to sampled values, rounding whole numbers."""
+        x = rows
+        if self.space == "unit":
+            x = np.where(
+                self.ints, self.t_low + rows * self.width, self.bank.from_unit(rows)
+            )
+        whole = np.clip(np.round(x), self.x_low, self.x_high)
+        return np.where(self.ints, whole, x)
+
+    def checked_values(self, theta: Any) -> np.ndarray:
+        """Like :meth:`to_values`, for any tensor; raises outside the bounds."""
+        rows = self.rows(theta)
+        bad = ~np.all((rows >= self.low) & (rows <= self.high), axis=0)
+        if bad.any():
+            names = [n for n, b in zip(self.bank.dim_names, bad, strict=True) if b]
+            raise ValueError(
+                f"theta is outside the bounds of {names} for space={self.space!r}. "
+                "Use the same space for the prior, the simulator and the samples."
+            )
+        return self.to_values(rows)
+
+    def log_density(self, rows: np.ndarray) -> np.ndarray:
+        """Log prior density with respect to ``theta``, inside the bounds."""
+        # log |dx/dtheta| is log(width), plus log(x) = t for log dimensions.
+        t = self.t_low + rows * self.width
+        log_jacobian = np.sum(np.log(self.width) + np.where(self.log, t, 0.0), axis=1)
+        return np.asarray(self.bank.log_prob(self.to_values(rows)) + log_jacobian)
+
+    def gradient_density(self, theta: Any) -> Any:
+        """:meth:`log_density` up to a constant, in differentiable ``torch``."""
+        log = torch.as_tensor(self.log)
+        t = torch.as_tensor(self.t_low) + theta * torch.as_tensor(self.width)
+        log_x = torch.where(log, t, 0.0)
+        x = torch.where(log, log_x.exp(), t)
+        total = log_x.sum(dim=1)
+        start = 0
+        for name in self.bank.sampled:
+            p = self.bank[name]
+            size = p.size if isinstance(p, IndependentVectorParameter) else 1
+            column = x[:, start : start + size]
+            start += size
+            if isinstance(p, IndependentVectorParameter):
+                total = total + _vector_log_density(p, column)
+            elif isinstance(p, IndependentScalarParameter) and p.param_type == "float":
+                total = total + _scalar_log_density(name, p, column[:, 0])
+            # Int and bool dimensions are flat within each cell.
+        return total
+
+
+def _vector_log_density(p: IndependentVectorParameter, x: Any) -> Any:
+    """Log density of each row of ``x``, up to a constant."""
+    if p.distribution == "mvnormal":
+        d = x - torch.as_tensor(p.mean, dtype=torch.float64)
+        precision = torch.linalg.inv(torch.as_tensor(p.cov, dtype=torch.float64))
+        return -0.5 * ((d @ precision) * d).sum(dim=1)
+    return -x.log().sum(dim=1) if p.scale == "log" else torch.zeros(len(x))
+
+
+def _scalar_log_density(name: str, p: IndependentScalarParameter, x: Any) -> Any:
+    """Log density of ``x``, up to a constant such as the truncation's."""
+    assert p.prior is not None
+    dist = p.prior.dist
+    family = getattr(getattr(dist, "dist", None), "name", None)
+    if family not in _DIFFERENTIABLE:
+        raise NotImplementedError(
+            f"The prior of {name!r} ({family or dist!r}) has no gradient in "
+            "jscip.adapters.sbi, so variational inference and gradient-based MCMC "
+            f"cannot use it. Use one of {sorted(_DIFFERENTIABLE)}, or a method "
+            "that needs no gradient, such as slice MCMC."
+        )
+    shapes, loc, scale = dist.dist._parse_args(*dist.args, **dist.kwds)
+    y = (x - float(loc)) / float(scale)
+    return _DIFFERENTIABLE[family](y, *(float(a) for a in shapes))
+
+
+def _power(y: Any, exponent: float) -> Any:
+    """``exponent * log(y)``, without the NaN gradient at y = 0 for exponent 0."""
+    return exponent * y.log() if exponent else torch.zeros_like(y)
+
+
+#: Log densities, up to a constant, of standardized scipy distributions.
+_DIFFERENTIABLE: dict[str, Callable[..., Any]] = {
+    "uniform": lambda y: torch.zeros_like(y),
+    "loguniform": lambda y, a, b: -y.log(),
+    "reciprocal": lambda y, a, b: -y.log(),
+    "norm": lambda y: -0.5 * y**2,
+    "lognorm": lambda y, s: -y.log() - 0.5 * (y.log() / s) ** 2,
+    "expon": lambda y: -y,
+    "gamma": lambda y, a: _power(y, a - 1) - y,
+    "beta": lambda y, a, b: _power(y, a - 1) + _power(1 - y, b - 1),
+}
 
 
 class _BankSupport(constraints.Constraint):
@@ -97,7 +224,8 @@ class _BankSupport(constraints.Constraint):
             self.base_constraint = constraints.real
 
     def check(self, value: Any) -> Any:
-        return torch.isfinite(self._prior.log_prob(value))
+        with torch.no_grad():
+            return torch.isfinite(self._prior.log_prob(value))
 
     def bijection(self) -> Any:
         """Map from unconstrained space to the box, one dimension at a time."""
@@ -137,13 +265,11 @@ class BankPrior(Distribution):
     ) -> None:
         if not dtype.is_floating_point:
             raise ValueError(f"dtype must be a floating-point type, got {dtype}.")
-        self._low, self._high = _bounds(bank, space)
-        self.bank = bank.copy()
-        self.bank.array_mode = True
+        self._map = _ThetaMap(bank, space)
+        self._low, self._high = self._map.low, self._map.high
+        self.bank = self._map.bank
         self.space = space
         self.dtype = dtype
-        self._ints = self.bank.integer_mask
-        self._log_jacobian = self._unit_jacobian() if space == "unit" else None
         self._set_bounds(device)
         super().__init__(
             batch_shape=torch.Size(),
@@ -163,25 +289,8 @@ class BankPrior(Distribution):
             out.append(t.to(self.device))
         self._low_t, self._high_t = out
 
-    def _unit_jacobian(self) -> tuple[np.ndarray, np.ndarray]:
-        """``(a, b)`` with ``log |dx/du| = a + b * u`` per dimension.
-
-        Linear: ``x = low + u * width``. Log: ``x = low * exp(u * width)`` with
-        ``width = log(high / low)``, so ``log |dx/du|`` is ``log x + log width``.
-        """
-        low, high = self.bank.lower_bounds, self.bank.upper_bounds
-        log = self.bank.log_scale_mask
-        log_low = np.log(np.where(log, low, 1.0))
-        log_high = np.log(np.where(log, high, 1.0))
-        slope = log_high - log_low
-        width = np.where(log, slope, high - low)
-        # A range of one value has no width: leave that dimension out.
-        return log_low + np.log(np.where(width > 0, width, 1.0)), slope
-
     def _draw(self, n: int, rng: np.random.Generator) -> Any:
-        x = self.bank.sample(n, rng=rng)
-        if self.space == "unit":
-            x = self.bank.to_unit(x)
+        x = self._map.to_theta(self.bank.sample(n, rng=rng))
         theta = torch.as_tensor(x, dtype=self.dtype, device=self.device)
         return torch.minimum(torch.maximum(theta, self._low_t), self._high_t)
 
@@ -218,25 +327,35 @@ class BankPrior(Distribution):
         It is ``-inf`` outside the bounds and where a constraint fails. The
         constrained density is not renormalized.
 
+        The result is differentiable in ``value`` for every prior kind that
+        :mod:`jscip.distributions` names, except ``"scipy"`` kinds and frozen
+        distributions of other families. The gradient is zero outside the support
+        and along int and bool dimensions.
+
         Args:
             value: Tensor of shape ``(..., dim)``.
 
         Returns:
             Tensor of shape ``(...)``.
+
+        Raises:
+            NotImplementedError: If ``value`` requires a gradient that a prior
+                does not have.
         """
         value = torch.as_tensor(value)
-        theta = _to_rows(value, self._low, self._high)
-        lp = np.full(len(theta), -np.inf)
-        inside = np.all((theta >= self._low) & (theta <= self._high), axis=1)
+        rows = self._map.rows(value)
+        lp = np.full(len(rows), -np.inf)
+        inside = np.all((rows >= self._low) & (rows <= self._high), axis=1)
         if inside.any():
-            theta = theta[inside]
-            x = self.bank.from_unit(theta) if self.space == "unit" else theta
-            x = np.where(self._ints, np.round(x), x)
-            lp[inside] = self.bank.log_prob(x)
-            if self._log_jacobian is not None:
-                offset, slope = self._log_jacobian
-                lp[inside] += np.sum(offset + slope * theta, axis=1)
-        out = torch.as_tensor(lp, dtype=self.dtype, device=value.device)
+            lp[inside] = self._map.log_density(rows[inside])
+        out = torch.as_tensor(lp)
+        if value.requires_grad and torch.is_grad_enabled():
+            # The bank gives the value; torch adds zero, with the right gradient.
+            finite = torch.isfinite(out)
+            theta = value.cpu().double().reshape(rows.shape)[finite]
+            density = self._map.gradient_density(theta)
+            out[finite] = out[finite] + (density - density.detach())
+        out = out.to(dtype=self.dtype, device=value.device)
         return out.reshape(value.shape[:-1])
 
     @property
@@ -270,8 +389,15 @@ def to_sbi_prior(
     without leaving the bank's range.
 
     Int and bool parameters are sampled as whole numbers. ``sbi`` treats every
-    parameter as continuous, so other values are rounded to the nearest whole
-    number instead of getting a density of zero.
+    parameter as continuous, so other values count as the nearest whole number.
+    The bounds reach half a step past the range, so that the end values get their
+    full probability. In ``"unit"`` space such a dimension is therefore split into
+    equal cells, unlike in :meth:`~jscip.ParameterBank.to_unit`.
+
+    ``log_prob`` has a gradient, as variational inference and gradient-based MCMC
+    need, for uniform, log-uniform, normal, lognormal, exponential, gamma, beta and
+    multivariate normal priors. Other priors raise ``NotImplementedError`` when a
+    gradient is needed.
 
     The prior keeps a copy of the bank: later changes to ``bank`` do not reach
     it.
@@ -296,20 +422,6 @@ def to_sbi_prior(
         ```
     """
     return BankPrior(bank, space=space, dtype=dtype, device=device)
-
-
-def _raw_values(bank: ParameterBank, theta: Any, space: Space) -> np.ndarray:
-    """``theta`` as the bank's sampled values, shape ``(n, dim)``."""
-    low, high = _bounds(bank, space)
-    rows = _to_rows(theta, low, high)
-    bad = ~np.all((rows >= low) & (rows <= high), axis=0)
-    if bad.any():
-        names = [n for n, b in zip(bank.dim_names, bad, strict=True) if b]
-        raise ValueError(
-            f"theta is outside the bounds of {names} for space={space!r}. Use the "
-            "same space for the prior, the simulator and the samples."
-        )
-    return bank.from_unit(rows) if space == "unit" else rows
 
 
 def make_simulator(
@@ -341,12 +453,14 @@ def make_simulator(
         for a ``theta`` outside the bank's bounds. NaN outputs pass through, for
         ``sbi`` to exclude.
     """
-    _bounds(bank, space)  # fail now rather than in a worker
-    bank = bank.copy()
+    theta_map = _ThetaMap(bank, space)
+    bank = theta_map.bank
 
     def simulator(theta: Any) -> Any:
         theta = torch.as_tensor(theta)
-        values = _raw_values(bank, theta, space)
+        values = theta_map.checked_values(theta)
+        if len(values) == 0:
+            raise ValueError("theta holds no parameter sets to simulate.")
         if batched:
             x = np.asarray(fn(bank.array_to_dataframe(values)), dtype=np.float32)
             n_out = len(x) if x.ndim else 1
@@ -385,4 +499,4 @@ def samples_to_dataframe(
     Raises:
         ValueError: If a sample is outside the bank's bounds.
     """
-    return bank.array_to_dataframe(_raw_values(bank, theta, space))
+    return bank.array_to_dataframe(_ThetaMap(bank, space).checked_values(theta))

@@ -9,11 +9,16 @@ import sys
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import stats
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("sbi")
 
 from sbi.inference import NPE, simulate_for_sbi  # noqa: E402
+from sbi.inference.posteriors import VIPosterior  # noqa: E402
+from sbi.inference.potentials.base_potential import (  # noqa: E402
+    CustomPotentialWrapper,
+)
 from sbi.utils import process_prior  # noqa: E402
 from sbi.utils.sbiutils import mcmc_transform, within_support  # noqa: E402
 
@@ -31,6 +36,15 @@ from jscip.adapters.sbi import (  # noqa: E402
 )
 
 LN_100 = math.log(100.0)
+
+
+@pytest.fixture
+def one_thread():
+    """Networks this small train several times faster without threading."""
+    before = torch.get_num_threads()
+    torch.set_num_threads(1)
+    yield
+    torch.set_num_threads(before)
 
 
 def membrane_bank(constraints=None, **kwargs):
@@ -225,9 +239,65 @@ def test_prior_is_a_snapshot_of_the_bank():
 def test_int_parameters_use_the_nearest_whole_number():
     prior = to_sbi_prior(int_bank())
     assert set(prior.sample((200,)).flatten().tolist()) == {1.0, 2.0, 3.0, 4.0}
-    lp = prior.log_prob(torch.tensor([[2.0], [2.3], [4.4]]))
-    assert lp[:2].tolist() == pytest.approx([-math.log(4)] * 2)
-    assert torch.isneginf(lp[2])  # past the range, though it rounds to 4
+    lp = prior.log_prob(torch.tensor([[2.0], [2.3], [4.4], [4.6], [0.4]]))
+    assert lp[:3].tolist() == pytest.approx([-math.log(4)] * 3)
+    assert torch.isneginf(lp[3:]).all()
+
+
+@pytest.mark.parametrize("space", ["raw", "unit"])
+@pytest.mark.parametrize(
+    "param,masses",
+    [
+        (
+            IndependentScalarParameter(2, is_sampled=True, range=(1, 3)),
+            {1: 1 / 3, 2: 1 / 3, 3: 1 / 3},
+        ),
+        (
+            IndependentScalarParameter(
+                True, is_sampled=True, distribution={"kind": "bernoulli", "p": 0.3}
+            ),
+            {0: 0.7, 1: 0.3},
+        ),
+        (
+            IndependentScalarParameter(
+                1,
+                is_sampled=True,
+                range=(0, 2),
+                distribution={"kind": "binomial", "n": 2, "p": 0.5},
+            ),
+            {0: 0.25, 1: 0.5, 2: 0.25},
+        ),
+    ],
+    ids=["int", "bool", "binomial"],
+)
+def test_whole_numbers_keep_their_probability(space, param, masses):
+    """Continuous samplers such as MCMC must give each value its prior mass."""
+    bank = ParameterBank({"n": param})
+    prior = to_sbi_prior(bank, space=space, dtype=torch.float64)
+    n = 60_000
+    z = (torch.arange(n, dtype=torch.float64) + 0.5) / n
+    low, high = (-1.0, 5.0) if space == "raw" else (0.0, 1.0)
+    theta = (low + z * (high - low))[:, None]
+    weight = prior.log_prob(theta).exp() * (high - low) / n
+    assert weight.sum().item() == pytest.approx(1.0, abs=1e-3)
+
+    inside = weight > 0
+    values = samples_to_dataframe(bank, theta[inside], space=space)["n"]
+    for value, mass in masses.items():
+        picked = torch.as_tensor((values == value).to_numpy(copy=True))
+        got = weight[inside][picked].sum().item()
+        assert got == pytest.approx(mass, abs=1e-3)
+    assert prior.support.check(theta[inside]).all()
+
+
+@pytest.mark.parametrize("space", ["raw", "unit"])
+def test_prior_samples_of_ints_survive_the_round_trip(space):
+    prior = to_sbi_prior(int_bank(), space=space)
+    torch.manual_seed(0)
+    df = samples_to_dataframe(int_bank(), prior.sample((4000,)), space=space)
+    counts = df["n_seg"].value_counts(normalize=True)
+    assert sorted(counts.index) == [1, 2, 3, 4]
+    np.testing.assert_allclose(counts, 0.25, atol=0.03)
 
 
 def test_vector_parameters():
@@ -267,6 +337,164 @@ def test_bad_arguments():
         to_sbi_prior(unbounded, space="unit")
     with pytest.raises(ValueError, match="width"):
         to_sbi_prior(membrane_bank()).log_prob(torch.zeros(2, 5))
+
+
+# ------------------------------------------------------------- the gradient
+
+
+def sampled(value, distribution=None, **kwargs):
+    return IndependentScalarParameter(
+        value, is_sampled=True, distribution=distribution, **kwargs
+    )
+
+
+GRADIENT_PARAMS = {
+    "uniform": sampled(0.5, range=(0.1, 0.9)),
+    "log": sampled(1e-8, range=(1e-9, 1e-7), scale="log"),
+    "normal": sampled(
+        -0.065, {"kind": "normal", "loc": -0.07, "scale": 0.005}, range=(-0.08, -0.05)
+    ),
+    "lognormal": sampled(
+        1e-8, {"kind": "lognormal", "s": 0.7, "scale": 2e-8}, range=(1e-9, 1e-7)
+    ),
+    "lognormal-log": sampled(
+        1e-8,
+        {"kind": "lognormal", "s": 0.7, "scale": 2e-8},
+        range=(1e-9, 1e-7),
+        scale="log",
+    ),
+    "gamma": sampled(2.0, {"kind": "gamma", "a": 2.5, "scale": 0.7}, range=(0.1, 5)),
+    "beta": sampled(0.4, {"kind": "beta", "a": 2.0, "b": 3.0}, range=(0.05, 0.95)),
+    "expon": sampled(1.0, {"kind": "expon", "scale": 0.5}, range=(0.1, 3.0)),
+    "frozen-norm": sampled(0.5, stats.norm(0.4, 0.2), range=(0.0, 1.0)),
+    "shifted-gamma": sampled(2.0, stats.gamma(2.0, loc=0.5, scale=0.3), range=(1, 3)),
+    "mvnormal": IndependentVectorParameter(
+        [0.0, 0.0],
+        is_sampled=True,
+        distribution="mvnormal",
+        mean=[0.1, -0.2],
+        cov=[[1.0, 0.6], [0.6, 2.0]],
+        range=([-3, -3], [3, 3]),
+    ),
+    "log-vector": IndependentVectorParameter(
+        [1e-8, 1e-8],
+        is_sampled=True,
+        range=([1e-9, 1e-9], [1e-7, 1e-7]),
+        scale="log",
+    ),
+}
+
+
+@pytest.mark.parametrize("space", ["raw", "unit"])
+@pytest.mark.parametrize("name", GRADIENT_PARAMS)
+def test_gradient_matches_finite_differences(name, space):
+    bank = ParameterBank({"p": GRADIENT_PARAMS[name]})
+    prior = to_sbi_prior(bank, space=space, dtype=torch.float64)
+    low, high = np.zeros(bank.dim), np.ones(bank.dim)
+    if space == "raw":
+        low, high = bank.lower_bounds, bank.upper_bounds
+    low, high = torch.as_tensor(low), torch.as_tensor(high)
+    z = torch.linspace(0.1, 0.9, 7, dtype=torch.float64)
+    z = torch.stack([z, z.flip(0)], dim=1)[:, : bank.dim]
+    theta = (low + z * (high - low)).requires_grad_()
+    (grad,) = torch.autograd.grad(prior.log_prob(theta).sum(), theta)
+
+    for j in range(bank.dim):
+        step = torch.zeros_like(theta)
+        step[:, j] = 1e-5 * (high - low)[j]
+        with torch.no_grad():
+            diff = prior.log_prob(theta + step) - prior.log_prob(theta - step)
+        expected = diff / (2 * step[:, j])
+        scale = 1 / (high - low)[j].item()
+        torch.testing.assert_close(grad[:, j], expected, rtol=1e-4, atol=1e-4 * scale)
+
+
+def test_gradient_does_not_change_the_value():
+    prior = to_sbi_prior(membrane_bank(constraints=["tau > 0.01"]))
+    theta = prior.sample((50,))
+    with_grad = prior.log_prob(theta.clone().requires_grad_())
+    assert with_grad.requires_grad
+    assert torch.equal(with_grad.detach(), prior.log_prob(theta))
+
+
+def test_gradient_is_zero_outside_the_support():
+    prior = to_sbi_prior(membrane_bank(constraints=["tau > 0.01"]))
+    theta = torch.tensor(
+        [[1e-8, 1e-9, -0.065], [1e-8, 1e-11, -0.065], [-1.0, 1e-9, -0.065]],
+        requires_grad=True,
+    )
+    lp = prior.log_prob(theta)
+    assert torch.isfinite(lp).tolist() == [True, False, False]
+    (grad,) = torch.autograd.grad(lp.sum(), theta)
+    assert torch.isfinite(grad).all()
+    assert grad[0, 0] != 0
+    assert (grad[1:] == 0).all()
+
+
+def test_int_dimensions_have_no_gradient():
+    theta = torch.tensor([[2.2]], requires_grad=True)
+    (grad,) = torch.autograd.grad(to_sbi_prior(int_bank()).log_prob(theta).sum(), theta)
+    assert grad.item() == 0
+
+
+def test_unsupported_distribution_refuses_a_gradient():
+    """Silence here would let variational inference ignore the prior."""
+    bank = ParameterBank({"g": sampled(0.5, stats.t(4), range=(-2.0, 2.0))})
+    prior = to_sbi_prior(bank)
+    theta = prior.sample((5,)).requires_grad_()
+    with pytest.raises(NotImplementedError, match="'g'.*gradient"):
+        prior.log_prob(theta)
+    with torch.no_grad():
+        assert torch.isfinite(prior.log_prob(theta)).all()
+    assert torch.isfinite(prior.log_prob(theta.detach())).all()
+    # sbi calls this on tensors that require grad, for example in map().
+    assert prior.support.check(theta).all()
+
+
+@pytest.mark.slow
+@pytest.mark.usefixtures("one_thread")
+def test_variational_inference_uses_the_prior():
+    """A narrow normal prior and a weak likelihood, with a known posterior."""
+    bank = ParameterBank(
+        {
+            name: sampled(
+                0.5, {"kind": "normal", "loc": 0.5, "scale": 0.05}, range=(0.0, 1.0)
+            )
+            for name in ("a", "b")
+        }
+    )
+    prior = to_sbi_prior(bank)
+    x_o = torch.zeros(1, 1)
+
+    def fit(log_prior):
+        def potential(theta, x_o):
+            likelihood = torch.distributions.Normal(0.8, 0.2).log_prob(theta).sum(-1)
+            return likelihood + log_prior(theta)
+
+        torch.manual_seed(0)
+        posterior = VIPosterior(
+            CustomPotentialWrapper(potential, prior, x_o),
+            prior,
+            theta_transform=mcmc_transform(prior),
+            q="gaussian",
+        ).set_default_x(x_o)
+        posterior.train(
+            max_num_iters=400,
+            learning_rate=0.03,
+            n_particles=128,
+            show_progress_bar=False,
+            quality_control=False,
+        )
+        return posterior.sample((4000,))
+
+    samples = fit(prior.log_prob)
+    # Exact mean 0.518. Without the prior's gradient it comes out near 0.74.
+    np.testing.assert_allclose(samples.mean(0), 0.518, atol=0.015)
+    # The same fit with the prior written in torch. Its spread depends on how far
+    # this sbi version's optimizer gets, so compare the two fits.
+    torch_prior = torch.distributions.Normal(0.5, 0.05)
+    reference = fit(lambda theta: torch_prior.log_prob(theta).sum(-1))
+    torch.testing.assert_close(samples, reference, rtol=1e-3, atol=1e-3)
 
 
 # ---------------------------------------------------------------- inside sbi
@@ -426,6 +654,14 @@ def test_simulator_is_a_snapshot_of_the_bank():
     assert simulator(as_space(THETA, "raw"))[0].item() == pytest.approx(1e-11)
 
 
+@pytest.mark.parametrize("batched", [False, True])
+def test_simulator_rejects_an_empty_batch(batched):
+    """The output width is unknown until a simulation has run."""
+    simulator = make_simulator(membrane_bank(), tau_and_rin, batched=batched)
+    with pytest.raises(ValueError, match="no parameter sets"):
+        simulator(torch.zeros(0, 3))
+
+
 def test_samples_to_dataframe_rounds_ints():
     df = samples_to_dataframe(int_bank(), torch.tensor([[1.2], [3.9]]))
     assert df["n_seg"].tolist() == [1, 4]
@@ -442,15 +678,6 @@ def test_theta_from_the_wrong_space_is_rejected():
 
 
 # ---------------------------------------------------------------- end to end
-
-
-@pytest.fixture
-def one_thread():
-    """Networks this small train several times faster without threading."""
-    before = torch.get_num_threads()
-    torch.set_num_threads(1)
-    yield
-    torch.set_num_threads(before)
 
 
 @pytest.mark.slow

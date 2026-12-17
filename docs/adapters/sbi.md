@@ -55,7 +55,7 @@ Pass the same `space` to all three functions.
 | `space` | `theta` holds | Use it when |
 |---|---|---|
 | `"raw"` (default) | the sampled values | parameters have similar sizes and linear scales, or a prior has no finite range |
-| `"unit"` | `bank.to_unit` coordinates in `[0, 1]`, logarithmic for `scale="log"` | conductances span decades, or parameters differ by many orders of magnitude |
+| `"unit"` | `bank.to_unit` coordinates in `[0, 1]`, logarithmic for `scale="log"` (whole numbers differ, see below) | conductances span decades, or parameters differ by many orders of magnitude |
 
 In unit space, `log_prob` includes the Jacobian of the map, so it is a proper density over `theta`. A log-uniform prior on a log-scale parameter is flat there. Every sampled parameter needs a finite range.
 
@@ -71,7 +71,8 @@ In unit space, `log_prob` includes the Jacobian of the map, so it is a proper de
 - **Posterior samples satisfy the constraints.** `sbi` drops samples outside `prior.support`, which includes the constraints. If the posterior puts much of its mass on infeasible sets, this rejection gets slow.
 - **Write constraints as expression strings** (`"tau > 0.002"`) where you can. They are evaluated for a whole batch at once, while a Python callable runs once per set, each time `sbi` checks the prior.
 - **float32.** `sbi` works in float32. Densities are computed in float64, and samples are rounded without leaving the range.
-- **Int and bool parameters** are sampled as whole numbers, but `sbi`'s networks treat every parameter as continuous. `log_prob`, the simulator and `samples_to_dataframe` round to the nearest whole number. A density estimator can still fit discrete values poorly, so consider fixing such parameters.
+- **Int and bool parameters** are sampled as whole numbers, but `sbi`'s methods treat every parameter as continuous. `log_prob`, the simulator and `samples_to_dataframe` therefore use the nearest whole number. So that the end values keep their full probability, `theta` may reach half a step past the range: 0.5 to 3.5 for a range of 1 to 3. In unit space, each whole number gets an equal share of `[0, 1]`, which differs from `bank.to_unit`. Use `samples_to_dataframe` to convert. A density estimator can still fit discrete values poorly, so consider fixing such parameters.
+- **Gradients.** Variational inference (`sample_with="vi"`) and gradient-based MCMC need the gradient of the prior. It is available for `uniform`, `loguniform`, `normal`, `lognormal`, `expon`, `gamma`, `beta` and `mvnormal` priors, and for the same families as frozen `scipy.stats` distributions. Other continuous priors raise `NotImplementedError` with those methods; NPE sampling and slice MCMC work with any prior. Int and bool parameters have no gradient, so use slice MCMC for them.
 - **Seeds.** Prior samples follow `torch.manual_seed`.
 - **The prior and the simulator copy the bank.** Build them again after you change it.
 
