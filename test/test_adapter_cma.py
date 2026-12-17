@@ -96,6 +96,27 @@ def test_decode_inverts_encode_and_stays_in_range():
     np.testing.assert_allclose(out, [[1e-10, 9, 1], [1e-5, 1, 0]])
 
 
+def test_log_uniform_prior_is_log_scaled_once():
+    def bank(**kwargs):
+        g = {"is_sampled": True, "range": (1e-10, 1e-5), **kwargs}
+        return ParameterBank(
+            {
+                "g_Na": IndependentScalarParameter(1e-8, **g),
+                "g_K": IndependentScalarParameter(1e-6, **g),
+            }
+        )
+
+    prior = {"kind": "loguniform", "low": 1e-10, "high": 1e-5}
+    for b in (
+        bank(scale="log"),
+        bank(distribution=prior),
+        bank(distribution=prior, scale="log"),
+    ):
+        setup = cma_options(b)
+        np.testing.assert_allclose(setup.x0, [0.4, 0.8])  # decades 2 and 4 of 5
+        np.testing.assert_allclose(setup.decode([0.2, 0.6]), [1e-9, 1e-7])
+
+
 def test_start_points():
     bank = neuron_bank()
     np.testing.assert_allclose(cma_options(bank, x0="center").x0, [0.5] * 3)

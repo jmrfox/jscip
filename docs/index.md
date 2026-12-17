@@ -33,6 +33,8 @@ YAML support is an optional extra: `pip install ".[yaml]"`.
 
 [pymoo](adapters/pymoo.md) multi-objective optimization over a bank: `pip install ".[pymoo]"`.
 
+[CMA-ES](adapters/cma.md) fits of a bank's parameters: `pip install ".[cma]"`.
+
 [SALib](adapters/salib.md) sensitivity analysis over a bank: `pip install ".[salib]"`.
 
 Genetic algorithms over a bank: [BluePyOpt](adapters/bluepyopt.md) with `pip install ".[bluepyopt]"`, or [DEAP](adapters/deap.md) with `pip install ".[deap]"`.
