@@ -41,6 +41,8 @@ yaml = [
     "pyyaml>=6.0",
 ]
 optuna = ["optuna>=4.0"]
+deap = ["deap>=1.4"]
+bluepyopt = ["bluepyopt>=1.14", "deap>=1.4"]
 
 [tool.pytest.ini_options]
 testpaths = ["test"]
@@ -96,7 +98,7 @@ module = "yaml.*"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = "optuna.*"
+module = ["bluepyopt.*", "deap.*", "optuna.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
