@@ -39,6 +39,8 @@ YAML support is an optional extra: `pip install ".[yaml]"`.
 
 Genetic algorithms over a bank: [BluePyOpt](adapters/bluepyopt.md) with `pip install ".[bluepyopt]"`, or [DEAP](adapters/deap.md) with `pip install ".[deap]"`.
 
+Simulation-based inference over a bank with [sbi](adapters/sbi.md): `pip install ".[sbi]"`.
+
 This project uses Hatchling as the build backend (configured in `pyproject.toml`).
 
 ## Quick Start

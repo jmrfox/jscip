@@ -47,6 +47,13 @@
   hypercube designs over a bank's priors, and `analyze` returns the indices
   as a `DataFrame` after checking that the samples still match their design.
 
+- **`sbi` adapter** (`jscip.adapters.sbi`, `pip install "jscip[sbi]"`).
+  `to_sbi_prior` turns a bank into a `torch` distribution for
+  simulation-based inference, in the parameters' own values or in unit-cube
+  coordinates. `make_simulator` wraps a simulator that takes a `ParameterSet`
+  or a `DataFrame`, and `samples_to_dataframe` converts posterior samples
+  back to full parameter sets.
+
 ### Fixed
 
 - `to_array`, and `sample`/`design` in `array_mode`, return an empty
