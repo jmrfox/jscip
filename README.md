@@ -39,6 +39,8 @@ YAML support is an optional extra: `pip install ".[yaml]"`.
 
 [Optuna](https://jmrfox.github.io/jscip/adapters/optuna/) studies over a bank: `pip install ".[optuna]"`.
 
+[SALib](https://jmrfox.github.io/jscip/adapters/salib/) sensitivity analysis over a bank: `pip install ".[salib]"`.
+
 ### For development (editable install)
 
 ```bash

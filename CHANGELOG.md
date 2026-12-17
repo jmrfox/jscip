@@ -21,6 +21,11 @@
   `study_to_dataframe` run Optuna studies over a bank, with constraints,
   multi-objective studies and starting points drawn from the prior.
 
+- **SALib adapter** (`jscip.adapters.salib`, `pip install "jscip[salib]"`) for
+  global sensitivity analysis. `sample` builds Sobol, Morris, FAST and Latin
+  hypercube designs over a bank's priors, and `analyze` returns the indices
+  as a `DataFrame` after checking that the samples still match their design.
+
 ### Fixed
 
 - `to_array`, and `sample`/`design` in `array_mode`, return an empty

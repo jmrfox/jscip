@@ -8,6 +8,7 @@ nav:
   - Home: index.md
   - Adapters:
       - Optuna: adapters/optuna.md
+      - SALib: adapters/salib.md
   - API Reference: api.md
 
 plugins:
