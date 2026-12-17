@@ -10,8 +10,8 @@ An adapter connects a bank to an optimizer or analysis tool. You keep one descri
 | Fit a slow model, with seconds or more per run | Bayesian (TPE) | [Optuna](optuna.md) | hundreds |
 | Fit a neuron model to several features at once | Genetic algorithm (GA) | [BluePyOpt](bluepyopt.md) | thousands, in parallel |
 | Write your own evolutionary algorithm | Genetic algorithm (GA) | [DEAP](deap.md) | thousands, in parallel |
-| See the trade-off between goals that conflict | Multi-objective | [Optuna](optuna.md#several-objectives) (NSGA-II) or [BluePyOpt](bluepyopt.md) | hundreds to thousands |
-| Fit a smooth loss over continuous parameters | CMA-ES | coming | thousands |
+| See the trade-off between goals that conflict | Multi-objective (NSGA-II) | [pymoo](pymoo.md), or [Optuna](optuna.md#several-objectives) | hundreds to thousands |
+| Fit one loss over continuous parameters, with runs in parallel batches | CMA-ES | [CMA-ES](cma.md) | hundreds to thousands |
 | Get a distribution over parameters, not one best fit | Simulation-based inference (SBI) | coming | thousands |
 | Fit a fast model with no extra package | Differential evolution | [SciPy](../getting-started.md#4-fit), no adapter | thousands |
 
@@ -25,12 +25,12 @@ Each adapter asks for one function: it takes a `ParameterSet` and returns an err
 
 ## What carries over
 
-| | Optuna | SALib | BluePyOpt | DEAP |
-| --- | --- | --- | --- | --- |
-| Log scale | yes | yes | yes | yes |
-| Whole numbers and bools | yes | yes, rounded | yes, rounded | yes, rounded |
-| Prior | starting points only | yes | pass your own starting points | starting points only |
-| Constraints | cells that break one are not simulated | must be handled first | cells that break one get a penalty | you check them |
+| | Optuna | SALib | BluePyOpt | DEAP | pymoo | CMA-ES |
+| --- | --- | --- | --- | --- | --- | --- |
+| Log scale | yes | yes | yes | yes | yes | yes |
+| Whole numbers and bools | yes | yes, rounded | yes, rounded | yes, rounded | yes, rounded | yes |
+| Prior | starting points only | yes | pass your own starting points | starting points only | starting points only | no: starts from `x0`, the default values unless you pass a set |
+| Constraints | cells that break one are not simulated | must be handled first | cells that break one get a penalty | you check them | by how much each is broken | cells that break one are not simulated |
 
 An optimizer's search uses the range, not the shape of the prior. The pages say how to start the search from the prior.
 

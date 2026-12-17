@@ -66,6 +66,10 @@ bank = ParameterBank(
 
 The constraints rule out cells that would waste simulation time: membranes that are far too fast or slow, and thresholds right next to rest.
 
+This page uses SI units. jscip works with any units, such as NEURON's mV, ms and S/cm2, as long as your model uses the same ones.
+
+When no `distribution` is given, the prior is uniform over the range, or log-uniform with `scale="log"`. A distribution is cut off at the range. Optimizers search the whole range; the priors decide where sampling, designs and sensitivity analysis put their points. [Parameters and priors](guide/parameters.md) has the details.
+
 ## 2. Write the model
 
 Two functions, one per recording. Each takes a parameter set `p`.
@@ -91,7 +95,15 @@ def firing_rate(p, current):
         )  # silent below threshold
 ```
 
-We make the recording from known values, so that we can judge the fit at the end. With real data, load your own arrays instead.
+We make the recording from known values, so that we can judge the fit at the end. With real data, load your own arrays instead. Plain lists of values follow the order of `bank.sampled`:
+
+```python
+print(bank.sampled)
+```
+
+```text title="Output"
+['g_L', 'C_m', 'E_L', 'V_th', 't_ref']
+```
 
 ```python
 truth = bank.array_to_instance(
@@ -153,9 +165,13 @@ V_th       0.04     0.03  0.12     0.03
 t_ref     -0.00     0.02  0.05     0.02
 ```
 
+The model handles a whole `DataFrame` at once. A simulator that takes one cell at a time needs a loop: `rates = [simulate(p) for p in design.to_dict("records")]`. A Sobol design costs `n * (parameters + 2)` runs, here 1024 × 7. For a slow model, screen with the cheaper Morris method first; the [SALib page](adapters/salib.md#methods) compares the methods.
+
 `S1` is the share of the variance a parameter explains by itself. `ST` adds its interactions with the others. The `_conf` columns are the 95% margins of error. The analysis needs every point of its design, so `constraints="ignore"` keeps the cells that break a constraint. That is fine here because the model still returns a sensible rate for them.
 
-`g_L` and `C_m` dominate. `t_ref` has the smallest `ST`, so we fix it at a typical 2 ms and fit the other four. It would matter more at high firing rates, where the refractory period takes up more of each interval, so run the analysis on the outputs you care about.
+`g_L` and `C_m` dominate. `t_ref` has the smallest `ST`, so we fix it at a typical 2 ms and fit the other four. There is no fixed threshold: `t_ref` would matter more at high firing rates, where the refractory period takes up more of each interval. Analyse each output you fit, and keep a parameter if it matters for any of them.
+
+To fix it, replace it in a copy of the bank with a parameter that is not sampled:
 
 ```python
 fit_bank = bank.copy()
@@ -168,13 +184,13 @@ print(fit_bank.sampled)
 ```
 
 !!! note "Small is not zero"
-    Fixing a parameter moves its error into the others. If your score stays well above 1, free it again and refit.
+    Fixing a parameter moves its error into the others. If your score stays well above 1, free it again by fitting `bank` itself, which still samples it.
 
 ## 4. Fit
 
 ### With Optuna
 
-Optuna's default method, TPE, learns from each run where to look next. It suits models that take seconds or minutes per run. `make_objective` gives your function a full `ParameterSet` and skips cells that break a constraint. `enqueue_design` starts the search from points spread over the priors.
+Optuna's default method, TPE, learns from each run where to look next. It suits models that take seconds or minutes per run. `make_objective` gives your function a full `ParameterSet`. Cells that break a constraint are not simulated: Optuna records them as pruned trials, which still count towards `n_trials`. `enqueue_design` starts the search from points spread over the priors.
 
 ```python
 import optuna
@@ -187,7 +203,7 @@ study.optimize(
     make_objective(fit_bank, lambda p: sum(errors(p))), n_trials=300
 )
 
-best = suggest(fit_bank, study.best_trial)  # a full ParameterSet
+best = suggest(fit_bank, study.best_trial)  # reads the best trial back
 print("errors:", np.round(errors(best), 2))
 ```
 
@@ -257,7 +273,7 @@ print(
 2  1.2e-08 2.06e-10 -0.0679 -0.0474    0.872  1.71
 ```
 
-The [adapters overview](adapters/index.md) lists the other tools and when to use each.
+Its best cells also have errors near 1, with a capacitance about 15% below the true one: the recording does not pin `C_m` down tightly, and different methods land in different places within that slack. The rest of this page goes on with the polished Optuna cell, `best`. For parallel runs, see the [BluePyOpt page](adapters/bluepyopt.md#run-in-parallel). The [adapters overview](adapters/index.md) lists the other tools, including [CMA-ES](adapters/cma.md) and [pymoo](adapters/pymoo.md), and when to use each.
 
 ## 5. Check the fit
 
@@ -285,7 +301,7 @@ Look at the values as well as the score. Before polishing, the errors were alrea
 
 ## 6. Save it
 
-Store the fitted values as the defaults of the bank. The file keeps the ranges, priors, constraints and formulas with them.
+Store the fitted values as the defaults of the bank. The file keeps the ranges, priors, constraints and formulas with them. In a later session, `ParameterBank.from_json(...).get_default_values()` gives the fitted cell, ready to simulate.
 
 ```python
 for name in fit_bank.sampled:
@@ -302,4 +318,10 @@ True
 
 ## Use your own model
 
-Replace `voltage` and `firing_rate` with calls to your simulator. With NEURON, for example, set the mechanisms from `ps["g_L"]` and the rest, run, and return the recorded vector as an array. If a run can fail, the adapter pages say what each optimizer does with a `NaN`.
+Replace `voltage` and `firing_rate` with calls to your simulator:
+
+- **Inputs**: set your model from `p["g_L"]` and the rest. With NEURON, assign them to the section and mechanism variables, in the units the bank uses.
+- **Outputs**: run, and return arrays that line up with your recording, such as the voltage at the recorded times.
+- **Errors**: divide each by an estimate of its noise, such as the standard deviation across repeated sweeps, so that different features add up fairly.
+- **Failures**: if a run can crash or never spike, return a large error, or `NaN` where the optimizer accepts it. The [CMA-ES](adapters/cma.md) and [BluePyOpt](adapters/bluepyopt.md#constraints-and-failed-simulations) pages say how each handles it.
+- **Budget**: with seconds per run, use fewer, smarter runs: Morris before Sobol, and Optuna or CMA-ES before a genetic algorithm.

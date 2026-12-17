@@ -5,12 +5,16 @@ little power as possible. Both goals cannot be met at once, so instead of one
 best fit NSGA-II returns a Pareto front: parameter sets where improving one
 goal makes the other worse.
 
-Needs pymoo: pip install jscip[pymoo]
+Expected output: about 100 trade-offs, from an exact 40 Hz at about 9 pW to
+a large rate error at about 3 pW.
+
+Needs the pymoo extra.
 """
 
 import sys
 
 import numpy as np
+from neuron_models import lif_rate
 
 from jscip import DerivedScalarParameter, IndependentScalarParameter, ParameterBank
 
@@ -52,13 +56,7 @@ bank = ParameterBank(
 def objectives(df):
     """Rate error (Hz) and power (pW), one row per candidate neuron."""
     drive = (df["n_syn"] * df["i_syn"]).to_numpy()
-    g_l = df["g_L"].to_numpy()
-    v_inf = drive / g_l
-    rate = np.zeros(len(df))
-    on = v_inf > df["v_th"].to_numpy()
-    tau = df["C_m"].to_numpy()[on] / g_l[on]
-    isi = df["t_ref"][on] - tau * np.log1p(-df["v_th"][on] / v_inf[on])
-    rate[on] = 1 / isi
+    rate = lif_rate(drive, df["g_L"], df["C_m"], 0.0, df["v_th"], df["t_ref"])
     # 70 mV driving force, plus a 0.5 pW upkeep cost per synapse.
     power_pw = 1e12 * drive * 70e-3 + 0.5 * df["n_syn"].to_numpy()
     return np.column_stack([np.abs(rate - TARGET_HZ), power_pw])

@@ -26,19 +26,21 @@ pip install "jscip[optuna] @ git+https://github.com/jmrfox/jscip.git"
 | `salib` | [Sensitivity analysis](adapters/salib.md): which parameters matter |
 | `bluepyopt` | [Genetic algorithms for neuron models](adapters/bluepyopt.md); includes DEAP |
 | `deap` | [Your own genetic algorithm](adapters/deap.md) |
+| `pymoo` | [Multi-objective optimization](adapters/pymoo.md) (NSGA-II) |
+| `cma` | [CMA-ES](adapters/cma.md) fits |
 | `yaml` | [Saving banks as YAML](guide/saving.md) |
 
 For several at once, separate them with commas: `jscip[optuna,salib]`.
 
-The adapters are newer than the `v0.2.0` release. To keep your project on one version, add a commit hash: `...jscip.git@<commit>`.
+This installs the latest code on GitHub, which includes the adapters. The `v0.2.0` release does not have them, although both report version 0.2.0. To keep your project on one version, add a commit from the [commit list](https://github.com/jmrfox/jscip/commits/main): `...jscip.git@2d1f562`.
 
 ## Fit a cell in five minutes
 
-A small current step was injected into a cell and its voltage recorded. We want the leak conductance, capacitance and resting potential that reproduce the recording. Run these blocks in order, in a script or a notebook.
+A cell at rest received a small hyperpolarizing current step of -50 pA, and its voltage was recorded for 100 ms. We want the leak conductance, capacitance and resting potential that reproduce the recording. The model is a passive membrane: a resistor and a capacitor in parallel. Run these blocks in order, in a script or a notebook.
 
 ### 1. Describe the parameters
 
-A `ParameterBank` holds every parameter of the model by name. Everything here is in SI units: siemens, farads, volts, seconds.
+A `ParameterBank` holds every parameter of the model by name. This page uses SI units (siemens, farads, volts, seconds), but jscip doesn't mind which units you use, as long as your model agrees.
 
 ```python
 import numpy as np
@@ -71,6 +73,8 @@ bank = ParameterBank(
 
 `scale="log"` spreads the search evenly over decades. Use it for anything whose range covers a factor of ten or more.
 
+`print(bank.sampled)` shows the parameters to fit, in order: `['g_L', 'C_m', 'E_L']`. That order matters whenever you pass plain lists or arrays.
+
 ### 2. Draw some cells
 
 ```python
@@ -88,7 +92,7 @@ Each row is one complete cell that satisfies the constraint. The `seed` makes th
 
 ### 3. Write the model
 
-The model takes one parameter set and returns a voltage trace. `ps["g_L"]` reads a value. This cell has a formula; with your own model, run your simulator here.
+The model takes one parameter set and returns a voltage trace. A parameter set (`ParameterSet`) is a pandas Series with every parameter in it, derived ones included, so `ps["tau_m"]` is already computed. This cell has a formula; with your own model, run your simulator here.
 
 ```python
 t = np.linspace(0, 0.1, 101)
@@ -107,7 +111,7 @@ truth = bank.array_to_instance([5e-9, 1.5e-10, -0.070])  # g_L, C_m, E_L
 recording = simulate(truth) + np.random.default_rng(0).normal(0, 2e-4, t.size)
 ```
 
-`array_to_instance` turns a plain list of the sampled values, in the bank's order, into a full parameter set.
+`array_to_instance` turns a plain list of the sampled values, in the order of `bank.sampled`, into a full parameter set.
 
 ### 4. Fit
 
@@ -124,7 +128,7 @@ def to_cell(u):
 def loss(u):
     ps = to_cell(u)
     if not bank.is_feasible(ps):  # breaks a constraint
-        return 1000.0
+        return 1000.0  # any number worse than a real fit
     return 1000 * np.sqrt(
         np.mean((simulate(ps) - recording) ** 2)
     )  # RMS error, mV

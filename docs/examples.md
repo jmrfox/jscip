@@ -5,7 +5,7 @@ Short scripts, each with its output. To run them, clone the repository:
 ```bash
 git clone https://github.com/jmrfox/jscip.git
 cd jscip
-pip install ".[optuna,salib,bluepyopt]"
+pip install ".[optuna,salib,bluepyopt,pymoo,cma]"
 python examples/basics.py
 ```
 
@@ -181,6 +181,34 @@ Morris screening, then Sobol indices, on a Hodgkin-Huxley patch. [Adapter page](
 
 ```text title="Example output"
 --8<-- "examples/output/salib_sensitivity.txt"
+```
+
+### CMA-ES: fit a voltage trace
+
+One call with `minimize`, then an ask-and-tell loop for parallel runs. [Adapter page](adapters/cma.md).
+
+??? example "examples/cma_fit_cell.py"
+
+    ```python
+    --8<-- "examples/cma_fit_cell.py"
+    ```
+
+```text title="Example output"
+--8<-- "examples/output/cma_fit_cell.txt"
+```
+
+### pymoo: trade firing rate against energy
+
+NSGA-II finds the Pareto front between two goals that conflict. [Adapter page](adapters/pymoo.md).
+
+??? example "examples/pymoo_rate_energy.py"
+
+    ```python
+    --8<-- "examples/pymoo_rate_energy.py"
+    ```
+
+```text title="Example output"
+--8<-- "examples/output/pymoo_rate_energy.txt"
 ```
 
 ## The shared models
