@@ -38,6 +38,7 @@ import pandas as pd
 
 from .._rng import SeedLike, resolve_rng
 from ..bank import ConstraintSamplingError, ParameterBank
+from ..constraints import as_constraint
 from ..parameter_set import ParameterSet
 
 __all__ = ["BankCMA", "CMAResult", "CMASetup", "cma_options", "minimize"]
@@ -59,6 +60,13 @@ _OWNED_OPTIONS = {
     "typical_x",
 }
 _HISTORY_COLUMNS = ("iteration", "objective", "feasible")
+#: pycma's default tolerances, made relative to the objective's own scale.
+_RELATIVE_TOLERANCES = {"tolfun": 1e-11, "tolfunhist": 1e-12}
+#: Batches used to measure that scale.
+_SCALE_BATCHES = 10
+#: Draws per attempt when looking for a feasible point. The last one is only for
+#: vectorized constraints; it takes a minute with row-by-row Python functions.
+_FEASIBLE_DRAWS = (1_000, 10_000, 100_000)
 #: Stands in for "worst value so far" until a set has been evaluated.
 _NO_VALUE_YET = 1e10
 
@@ -215,7 +223,7 @@ class CMAResult:
             ``iteration``, ``objective`` (NaN if not evaluated or failed) and
             ``feasible`` (satisfies the bank's constraints).
         evaluations: Number of objective values computed.
-        stop: pycma's termination conditions, such as ``{"tolfun": 1e-11}``.
+        stop: pycma's termination conditions, such as ``{"maxfevals": 1500}``.
     """
 
     best: ParameterSet | None
@@ -266,6 +274,13 @@ class BankCMA:
         **opts: pycma options, such as ``popsize``, ``maxfevals``,
             ``maxiter``, ``ftarget`` or ``tolfun`` (see ``cma.CMAOptions()``).
             ``maxfevals`` counts all candidates, also those left out.
+            ``tolfun`` and ``tolfunhist`` are absolute if given; by default
+            they are 1e-11 and 1e-12 times the spread of the first
+            objective values, so that the units do not matter.
+
+    Raises:
+        ValueError: If fewer than two dimensions are sampled, or with
+            ``"penalty"`` if no feasible set can be found to steer toward.
     """
 
     def __init__(
@@ -295,6 +310,11 @@ class BankCMA:
         clash = sorted(set(_HISTORY_COLUMNS) & set(bank.names))
         if clash:
             raise ValueError(f"Parameter name(s) {clash} are history column names.")
+        if bank.dim == 1:
+            raise ValueError(
+                "CMA-ES needs at least two sampled dimensions. For one, use "
+                "scipy.optimize.minimize_scalar."
+            )
         cma = _import_cma()
 
         self.bank = bank
@@ -303,15 +323,32 @@ class BankCMA:
         self._random_state = np.random.RandomState(int(rng.integers(2**32))).get_state()
         self._constraint_fn = constraint_fn
         self._lagrangian: Any = None
+        self._ftarget: float | None = None
         if constraints == "cma_constrained" and (bank.constraints or constraint_fn):
             self._lagrangian = cma.ConstrainedFitnessAL(
                 None, None, dimension=bank.dim, logging=0, archives=False
             )
             opts.setdefault("tolstagnation", 0)  # as cma.fmin_con2 does
+            # pycma would compare ftarget with the penalized objective, which
+            # infeasible sets can push below it; stop() checks it instead.
+            ftarget = opts.pop("ftarget", None)
+            self._ftarget = None if ftarget is None else float(ftarget)
+            if constraint_fn is None:
+                warnings.warn(
+                    "constraints='cma_constrained' only learns whether each "
+                    "constraint holds, and may miss the best feasible set. Pass "
+                    "constraint_fn to say by how much, or use 'penalty'.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+        # Off until the objective's scale is known.
+        self._relative = [k for k in _RELATIVE_TOLERANCES if k not in opts]
+        self._scales: list[float] = []
         options = {
             "verbose": -9,
             "verb_disp": 0,
             "verb_log": 0,  # no outcmaes/ files
+            **dict.fromkeys(self._relative, 0),
             **opts,
             **self.setup.options,
             "randn": _randn,
@@ -355,10 +392,23 @@ class BankCMA:
         x0 = self.setup.decode(self.setup.x0)
         if self.bank.is_feasible(x0):
             return self.bank.to_unit(x0)
-        try:
-            return self.bank.to_unit(self.bank.to_array(self.bank.sample(rng=rng)))
-        except ConstraintSamplingError:
-            return None
+        if self._lagrangian is not None:
+            return None  # pycma steers by the constraints themselves
+        fast = all(as_constraint(c).vectorized for c in self.bank.constraints)
+        for draws in _FEASIBLE_DRAWS if fast else _FEASIBLE_DRAWS[:-1]:
+            draws = max(draws, self.bank.max_attempts)
+            patient = ParameterBank(
+                self.bank.parameters, self.bank.constraints, max_attempts=draws
+            )
+            try:
+                return self.bank.to_unit(self.bank.to_array(patient.sample(rng=rng)))
+            except ConstraintSamplingError:
+                pass
+        raise ValueError(
+            f"x0 breaks the constraints, and none of {draws} random draws "
+            "satisfies them. Pass a feasible x0, relax the constraints, or raise "
+            "the bank's max_attempts."
+        )
 
     @property
     def es(self) -> Any:
@@ -420,8 +470,12 @@ class BankCMA:
         objective[asked] = np.where(np.isfinite(told), told, np.nan)
         feasible = np.asarray(self._satisfied.all(axis=1))
         self._update_best(objective, feasible)
+        self._update_tolerances(objective)
         fitness = self._fitness(objective)
-        with self._private_random_state():
+        with self._private_random_state(), warnings.catch_warnings():
+            if self._constraint_fn is None:
+                # __init__ has warned about yes/no constraints in plainer words.
+                warnings.filterwarnings("ignore", message=r"iqr\(f\)")
             self._es.tell(self._z, fitness.tolist())
             if self._lagrangian is not None:
                 self._lagrangian.update(self._es)
@@ -439,6 +493,22 @@ class BankCMA:
         self._evaluations += n
         self._iteration += 1
         self._z = None
+
+    def _update_tolerances(self, objective: np.ndarray) -> None:
+        """Scale pycma's absolute tolerances to the objective's units.
+
+        The scale is the smallest distance from best to median in the first
+        batches: one batch alone could be inflated by exploding simulations.
+        """
+        if not self._relative or len(self._scales) == _SCALE_BATCHES:
+            return
+        values = objective[np.isfinite(objective)]
+        scale = float(np.median(values) - values.min()) if len(values) else 0.0
+        if not (np.isfinite(scale) and scale > 0):
+            return
+        self._scales.append(scale)
+        for name in self._relative:
+            self._es.opts[name] = _RELATIVE_TOLERANCES[name] * min(self._scales)
 
     def _update_best(self, objective: np.ndarray, feasible: np.ndarray) -> None:
         ok = np.isfinite(objective)
@@ -482,7 +552,10 @@ class BankCMA:
 
     def stop(self) -> dict[str, Any]:
         """pycma's termination conditions; empty (false) while running."""
-        return dict(self._es.stop())
+        conditions = dict(self._es.stop())
+        if self._ftarget is not None and self._best_value <= self._ftarget:
+            conditions["ftarget"] = self._ftarget
+        return conditions
 
     def result(self) -> CMAResult:
         """The best set and the history so far."""

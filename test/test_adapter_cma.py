@@ -310,11 +310,129 @@ def test_penalty_never_simulates_infeasible_sets():
     assert res.value < 1e-6
 
 
-def test_no_feasible_set_found():
-    res = minimize(neuron_bank(["ratio > 1e30"]), log_error, seed=0, maxiter=5)
+def test_no_feasible_start_is_an_error():
+    with pytest.raises(ValueError, match="feasible x0.*max_attempts"):
+        minimize(neuron_bank(["ratio > 1e30"]), log_error, seed=0, maxiter=5)
+
+
+def test_every_simulation_fails():
+    res = minimize(neuron_bank(), lambda ps: np.nan, seed=0, maxiter=5)
     assert res.best is None
     assert np.isnan(res.value)
-    assert not res.history["feasible"].any()
+    assert len(res.history) == res.evaluations
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_narrow_feasible_region_with_an_infeasible_start(seed):
+    # 0.4% of the box is feasible and the default start is not in it.
+    bank = neuron_bank(["ratio > 39", "ratio < 41"])
+    res = minimize(bank, log_error, seed=seed, maxfevals=1200)
+    assert res.value < 1e-3
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_constrained_ftarget_is_met_by_a_feasible_set(seed):
+    res = minimize(
+        neuron_bank(["ratio <= 10"]),  # feasible optimum 0.1812
+        log_error,
+        seed=seed,
+        constraints="cma_constrained",
+        constraint_fn=lambda ps: [np.log10(ps["ratio"] / 10)],
+        ftarget=0.19,
+        maxfevals=2000,
+    )
+    assert res.stop == {"ftarget": 0.19}
+    assert res.value <= 0.19
+    assert res.best["ratio"] <= 10
+
+
+def test_yes_no_constraints_recommend_constraint_fn():
+    with pytest.warns(UserWarning) as caught:
+        minimize(
+            neuron_bank(["ratio <= 10"]),
+            log_error,
+            seed=0,
+            constraints="cma_constrained",
+            maxiter=20,
+        )
+    assert len(caught) == 1
+    assert "constraint_fn" in str(caught[0].message)
+
+
+# ---------------------------------------------------------------- stopping
+
+
+def voltage_error_squared(ps) -> float:
+    """Mean squared error in V^2 of a passive response: about 1e-3 and below."""
+    t = np.linspace(0, 0.05, 50)
+
+    def trace(g, c, e):
+        return e + 1e-11 / g * (1 - np.exp(-t * g / c))
+
+    fit = trace(ps["g_Na"], ps["C_m"], ps["E_L"])
+    return float(np.mean((fit - trace(2e-8, 1e-10, -0.065)) ** 2))
+
+
+@pytest.mark.parametrize("scale", [1e-22, 1.0, 1e15])
+@pytest.mark.parametrize("seed", range(2))
+def test_convergence_does_not_depend_on_the_objective_units(scale, seed):
+    res = minimize(
+        neuron_bank(), lambda ps: scale * log_error(ps), seed=seed, maxfevals=3000
+    )
+    assert res.value / scale < 1e-9
+    assert res.best["g_Na"] == pytest.approx(G_NA, rel=1e-3)
+    assert "maxfevals" not in res.stop  # it still stops by itself
+
+
+def test_objective_in_volts_squared():
+    bank = neuron_bank()
+    res = minimize(bank, voltage_error_squared, seed=0, maxfevals=3000)
+    assert res.best["g_Na"] == pytest.approx(2e-8, rel=1e-3)
+    assert res.best["E_L"] == pytest.approx(-0.065, abs=1e-6)
+
+
+def test_small_units_with_constraints():
+    expected = 2 * (np.log10(4) / 2) ** 2
+    for mode, margins in (
+        ("penalty", None),
+        ("cma_constrained", lambda ps: [np.log10(ps["ratio"] / 10)]),
+    ):
+        res = minimize(
+            neuron_bank(["ratio <= 10"]),
+            lambda ps: 1e-22 * log_error(ps),
+            seed=0,
+            constraints=mode,
+            constraint_fn=margins,
+            maxfevals=2000,
+        )
+        assert res.value / 1e-22 == pytest.approx(expected, rel=0.02)
+
+
+def test_exploding_simulations_do_not_loosen_the_tolerances():
+    def fn(ps):  # 1e30 over most of the box
+        error = log_error(ps)
+        return error if error < 2 else 1e30 * error
+
+    res = minimize(neuron_bank(), fn, seed=0, maxfevals=3000)
+    assert res.value < 1e-9
+
+
+def test_explicit_tolerances_are_absolute():
+    res = minimize(neuron_bank(), log_error, seed=0, tolfun=1e-2, tolfunhist=0)
+    assert res.stop == {"tolfun": 1e-2}
+    assert res.value < 0.1
+
+
+def test_single_parameter_bank_is_rejected():
+    bank = ParameterBank(
+        {
+            "g": IndependentScalarParameter(
+                1e-8, is_sampled=True, range=(1e-10, 1e-5), scale="log"
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="minimize_scalar"):
+        minimize(bank, lambda ps: ps["g"])
 
 
 # ----------------------------------------------------------------- BankCMA

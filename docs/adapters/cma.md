@@ -44,7 +44,7 @@ fit = minimize(bank, rms_mV, seed=1, maxfevals=1500)
 fit.best      # ParameterSet, fixed and derived values included
 fit.value     # its objective, close to 0 here because there is no noise
 fit.history   # DataFrame: parameters, iteration, objective, feasible
-fit.stop      # why pycma stopped, e.g. {"tolfun": 1e-11}
+fit.stop      # why pycma stopped, e.g. {"maxfevals": 1500}
 ```
 
 - The objective is minimized. Return the negative of a score to maximize it.
@@ -56,6 +56,10 @@ fit.stop      # why pycma stopped, e.g. {"tolfun": 1e-11}
   `popsize`, `ftarget`, `tolfun` and so on. Without a budget the run ends when
   pycma stops making progress. `maxfevals` counts every candidate, also those
   that break a constraint and are never simulated.
+- The units of the objective don't matter: A² works as well as pA². By default a
+  run converges (`tolfun`, `tolfunhist`) when the objective changes by less than
+  about 1e-11 of its spread in the first batches. Values you pass for these two
+  options are absolute, in the objective's units.
 - If a simulation fails, return NaN. It is ranked behind every successful one.
 - The same `seed`, 0 included, gives the same run, and NumPy's global random
   state is left as it was. This does not hold for fits running in several
@@ -68,8 +72,11 @@ starting points and keep the best:
 starts = bank.design(8, method="sobol", seed=0)
 fits = [minimize(bank, rms_mV, x0=bank.array_to_instance(x), seed=i, maxfevals=1500)
         for i, x in enumerate(bank.to_array(starts))]
-best = min(fits, key=lambda f: f.value)
+best = min((f for f in fits if f.best is not None), key=lambda f: f.value)
 ```
+
+CMA-ES needs at least two sampled dimensions. To fit a single parameter, use
+`scipy.optimize.minimize_scalar`.
 
 ## Run simulations in parallel
 
@@ -131,7 +138,12 @@ minimize(
 ```
 
 `fit.best` always satisfies the constraints. It is `None` if no feasible set was
-evaluated.
+evaluated successfully.
+
+In the default mode, if `x0` breaks the constraints, the adapter first draws
+random sets until one satisfies them, to know which way to steer. If it finds
+none in 100,000 draws (10,000 if a constraint is a plain Python function, which is
+slower to check), it raises an error, and you need to pass a feasible `x0`.
 
 ## Use pycma directly
 
