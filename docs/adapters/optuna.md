@@ -40,7 +40,7 @@ best = suggest(bank, study.best_trial)   # the best ParameterSet
 df = study_to_dataframe(bank, study)     # one row per trial, derived values included
 ```
 
-`suggest` on a finished trial reads back that trial's values; it does not ask for new ones. `study_to_dataframe` leaves out trials that never got all their parameters (still queued, or failed early), and raises an error if a completed trial lacks one of the bank's parameters.
+`suggest` on a finished trial reads back that trial's values; it does not ask for new ones. `study_to_dataframe` leaves out trials that never got all their parameters (still queued, or failed early) and failed trials whose derived values cannot be computed. It raises an error if a completed trial lacks one of the bank's parameters.
 
 [`examples/optuna_fit_cell.py`](https://github.com/jmrfox/jscip/blob/main/examples/optuna_fit_cell.py) fits a voltage trace this way.
 
@@ -49,7 +49,7 @@ df = study_to_dataframe(bank, study)     # one row per trial, derived values inc
 | Bank | Optuna |
 |---|---|
 | float | `suggest_float(low, high)` |
-| float with `scale="log"` | `suggest_float(low, high, log=True)` |
+| float with `scale="log"` or a `loguniform` prior | `suggest_float(low, high, log=True)` |
 | int | `suggest_int(low, high)` |
 | bool | `suggest_categorical([False, True])` (only the values its range allows) |
 | vector | one parameter per element: `"g_syn[0]"`, `"g_syn[1]"`, ... |
@@ -57,7 +57,7 @@ df = study_to_dataframe(bank, study)     # one row per trial, derived values inc
 
 Every sampled parameter needs finite bounds. If its prior is unbounded, give it a `range`.
 
-**Non-uniform priors do not carry over.** Optuna search spaces have only bounds and a scale, so a normal prior on a range is searched as if it were uniform there. To use the prior, start the study from it:
+**Non-uniform priors do not carry over.** Optuna search spaces have only bounds and a scale, so a normal prior on a range is searched as if it were uniform there. The exception is a `loguniform` prior, which a log scale expresses exactly. For a wide `lognormal` prior, set `scale="log"` and a positive `range` so that small values are searched properly. To use the prior, start the study from it:
 
 ```python
 enqueue_design(study, bank, 32, method="sobol", seed=0)   # or "lhs", "halton"

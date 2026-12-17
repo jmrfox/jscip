@@ -95,6 +95,17 @@ def test_suggest_returns_a_complete_parameter_set():
     assert isinstance(ps["has_Ih"], (bool, np.bool_))
 
 
+def test_both_spellings_of_a_log_uniform_prior_are_searched_on_a_log_scale():
+    for kwargs in ({"scale": "log"}, {"distribution": {"kind": "loguniform"}}):
+        p = IndependentScalarParameter(
+            1e-6, is_sampled=True, range=(1e-9, 1e-3), **kwargs
+        )
+        _, trial = ask(ParameterBank({"g": p}))
+        assert trial.distributions["g"] == optuna.distributions.FloatDistribution(
+            1e-9, 1e-3, log=True
+        )
+
+
 def test_int_range_with_fractional_ends_uses_the_integers_inside():
     bank = ParameterBank(
         {"n": IndependentScalarParameter(3, is_sampled=True, range=(1.5, 4.5))}
@@ -226,6 +237,16 @@ def test_constraints_func_plugs_into_samplers(sampler):
     assert set(state_names(study)) == {"COMPLETE"}
 
 
+def test_constraints_func_counts_a_trial_without_parameters_as_broken():
+    study = optuna.create_study()
+
+    def objective(trial):
+        raise optuna.TrialPruned
+
+    study.optimize(objective, n_trials=1)
+    assert constraints_func(xy_bank())(study.trials[0]) == [1.0, 1.0]
+
+
 def test_prune_skips_the_simulation_for_infeasible_sets():
     study = optuna.create_study()
     queue(study, FEASIBLE, ONE_BROKEN)
@@ -297,6 +318,22 @@ def test_objective_reports_constraints_to_the_study():
     assert study.best_trial.number == 1
 
 
+@pytest.mark.skipif(
+    not hasattr(optuna.trial.Trial, "set_constraint"), reason="needs Optuna 5"
+)
+def test_long_constraints_fit_optunas_database_keys():
+    long = " and ".join(["x < y"] * 200)
+    study = optuna.create_study()
+    queue(study, FEASIBLE)
+    study.optimize(
+        make_objective(xy_bank((long, long)), lambda ps: ps["x"]), n_trials=1
+    )
+    # Optuna stores them as "constraints:<key>" in a String(512) column.
+    keys = list(study.trials[0].constraints)
+    assert len(keys) == 2
+    assert max(map(len, keys)) < 400
+
+
 # ----------------------------------------------------- study_to_dataframe
 
 
@@ -360,6 +397,33 @@ def test_dataframe_prefix_avoids_name_clashes():
     df = study_to_dataframe(bank, study, prefix="trial_")
     assert df["trial_value"].tolist() == [7.0]
     assert df["value"].tolist() == [study.trials[0].params["value"]]
+
+
+def test_dataframe_survives_a_failed_trial_that_cannot_be_rebuilt():
+    def picky(ps):
+        if ps["x"] > 0.5:
+            raise ValueError("no steady state")
+        return ps["x"]
+
+    bank = xy_bank(())
+    bank.add_parameter("v_rest", DerivedScalarParameter(picky))
+    study = optuna.create_study()
+    queue(study, FEASIBLE, ONE_BROKEN, FEASIBLE)
+    study.optimize(
+        make_objective(bank, lambda ps: ps["x"]), n_trials=3, catch=(ValueError,)
+    )
+    assert state_names(study) == ["COMPLETE", "FAIL", "COMPLETE"]
+    assert study_to_dataframe(bank, study).index.tolist() == [0, 2]
+
+
+def test_dataframe_keeps_trials_whose_simulation_failed():
+    study = optuna.create_study()
+    queue(study, FEASIBLE)
+    bank = xy_bank()
+    study.optimize(
+        make_objective(bank, lambda ps: 1 / 0), n_trials=1, catch=(ZeroDivisionError,)
+    )
+    assert study_to_dataframe(bank, study)["state"].tolist() == ["FAIL"]
 
 
 # ------------------------------------------------------------- whole path

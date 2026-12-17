@@ -181,6 +181,8 @@ def constraints_func(bank: ParameterBank) -> Callable[[Any], list[float]]:
     ``TPESampler(constraints_func=...)`` or ``NSGAIISampler``. It returns one
     number per constraint: 0.0 if satisfied, 1.0 if broken. Constraints are
     true or false, so samplers learn how many are broken, not by how much.
+    A trial pruned before it got all the bank's parameters counts as breaking
+    every constraint.
 
     Optuna 5 deprecates the samplers' ``constraints_func`` argument. There,
     :func:`make_objective` reports the constraints itself and this function
@@ -194,7 +196,10 @@ def constraints_func(bank: ParameterBank) -> Callable[[Any], list[float]]:
     """
 
     def func(trial: Any) -> list[float]:
-        x = _params_array(_search_space(bank), trial)
+        dims = _search_space(bank)
+        if any(d.name not in trial.params for d in dims):
+            return [1.0] * len(bank.constraints)
+        x = _params_array(dims, trial)
         return [0.0 if ok else 1.0 for ok in bank.evaluate_constraints(x)]
 
     return func
@@ -266,7 +271,8 @@ def make_objective(
         ok = bank.evaluate_constraints(ps)
         if hasattr(trial, "set_constraint"):
             for i, (c, satisfied) in enumerate(zip(bank.constraints, ok, strict=True)):
-                label = f"{i}: {as_constraint(c).name}"
+                # Databases limit the key to 512 characters.
+                label = f"{i}: {as_constraint(c).name}"[:200]
                 trial.set_constraint(label, 0.0 if satisfied else 1.0)
         if ok.all():
             return fn(ps)
@@ -275,6 +281,15 @@ def make_objective(
         return _worst_values(trial) if penalty is None else penalty
 
     return objective
+
+
+def _can_rebuild(bank: ParameterBank, dims: list[_Dim], trial: Any) -> bool:
+    """Whether derived values and constraints can be computed for ``trial``."""
+    try:
+        bank.is_feasible(_params_array(dims, trial))
+    except Exception:  # noqa: BLE001 - user code; it may be why the trial failed
+        return False
+    return True
 
 
 def study_to_dataframe(
@@ -301,7 +316,8 @@ def study_to_dataframe(
         or ``values_0``, ``values_1``, ... for a multi-objective study, with
         the study's metric names instead of numbers if it has them. Trials
         without a value have NaN. Trials that never got all their parameters
-        (still queued, or failed early) are left out.
+        (still queued, or failed early) are left out, and so are failed
+        trials whose derived values cannot be computed.
 
     Raises:
         ValueError: If a completed trial lacks one of the bank's parameters,
@@ -312,7 +328,8 @@ def study_to_dataframe(
     for t in study.trials:
         missing = [d.name for d in dims if d.name not in t.params]
         if not missing:
-            trials.append(t)
+            if t.state.name != "FAIL" or _can_rebuild(bank, dims, t):
+                trials.append(t)
         elif t.state.name == "COMPLETE":
             raise ValueError(
                 f"Trial {t.number} has no value for {missing}. Was the study "
