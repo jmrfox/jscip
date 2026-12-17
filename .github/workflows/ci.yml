@@ -75,6 +75,30 @@ jobs:
       - name: Run example
         run: python examples/optuna_fit_cell.py
 
+  adapter-salib:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # The oldest SALib we support, and the newest.
+        include:
+          - { python-version: '3.12', salib: 'salib==1.5.2' }
+          - { python-version: '3.12', salib: 'salib' }
+          - { python-version: '3.13', salib: 'salib' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install dependencies
+        run: |
+          python -m pip install -U pip
+          pip install -U pytest
+          pip install ".[salib]" "${{ matrix.salib }}"
+      - name: Run adapter tests
+        run: pytest -v test/test_adapter_salib.py
+      - name: Run example
+        run: python examples/salib_sensitivity.py
+
   build:
     runs-on: ubuntu-latest
     steps:

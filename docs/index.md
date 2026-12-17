@@ -31,6 +31,8 @@ YAML support is an optional extra: `pip install ".[yaml]"`.
 
 [Optuna](adapters/optuna.md) studies over a bank: `pip install ".[optuna]"`.
 
+[SALib](adapters/salib.md) sensitivity analysis over a bank: `pip install ".[salib]"`.
+
 This project uses Hatchling as the build backend (configured in `pyproject.toml`).
 
 ## Quick Start
