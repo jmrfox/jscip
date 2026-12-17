@@ -1,8 +1,8 @@
 """Multi-objective optimization of a ParameterBank with pymoo.
 
 :class:`BankProblem` turns a bank and an objective function into a pymoo
-problem, so any pymoo algorithm (NSGA-II, NSGA-III, MOEA/D, ...) can search
-the bank's sampled parameters::
+problem, so pymoo's algorithms (NSGA-II, NSGA-III, ...) can search the bank's
+sampled parameters::
 
     from pymoo.algorithms.moo.nsga2 import NSGA2
     from pymoo.optimize import minimize
@@ -26,11 +26,12 @@ Constraints
     Bank constraints fill pymoo's ``G`` (``<= 0`` is feasible) through
     :meth:`ParameterBank.constraint_violations`. Expression strings give real
     amounts (``"a < b"`` gives ``a - b``); Python callables give 1 when
-    violated and 0 when satisfied.
+    violated and 0 when satisfied. Some algorithms, such as MOEA/D, refuse
+    problems with constraints; see ``n_constr_from_bank``.
 
 Integers
     Int and bool parameters are handled by **rounding**, not by pymoo's mixed
-    variables, so every real-valued pymoo algorithm works. The objective, the
+    variables, so pymoo's real-valued algorithms work. The objective, the
     constraints and :func:`result_to_dataframe` always see whole numbers. Add
     :class:`IntegerRepair` to the algorithm to round the population as well,
     so it does not spend evaluations on points that round to the same values.
@@ -133,9 +134,15 @@ class BankProblem(Problem):
         )
 
     def to_values(self, x: Any) -> np.ndarray:
-        """Sampled-value array for pymoo variables ``x`` (one row or many)."""
+        """Sampled values for pymoo variables ``x`` (one row or many).
+
+        Int and bool dimensions are rounded, so these are the values the
+        objective is evaluated at.
+        """
         x = np.asarray(x, dtype=float)
-        return self.bank.from_unit(x) if self.space == "unit" else x
+        if self.space == "unit":
+            return self.bank.from_unit(x)
+        return np.asarray(np.where(self.bank.integer_mask, np.round(x), x))
 
     def _evaluate(
         self, x: np.ndarray, out: dict[str, Any], *args: Any, **kwargs: Any
@@ -174,10 +181,9 @@ class IntegerRepair(Repair):
         if not isinstance(problem, BankProblem):
             raise TypeError("IntegerRepair only works with a BankProblem.")
         bank = problem.bank
+        rounded = problem.to_values(X)
         if problem.space == "unit":
-            rounded = bank.to_unit(bank.from_unit(X))
-        else:
-            rounded = np.round(X)
+            rounded = bank.to_unit(rounded)
         return np.where(bank.integer_mask, rounded, X)
 
 

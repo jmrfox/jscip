@@ -3,8 +3,7 @@
 Fitting a neuron model often has goals that conflict, such as matching a
 firing rate while spending little energy. [pymoo](https://pymoo.org) searches
 for the **Pareto front**: the parameter sets where improving one goal makes
-another worse. This adapter lets any pymoo algorithm search a
-`ParameterBank`.
+another worse. This adapter lets pymoo's algorithms search a `ParameterBank`.
 
 ```bash
 pip install "jscip[pymoo]"
@@ -109,7 +108,8 @@ violation, so a real amount tells it which way to go.
   cope with them.
 - Equality constraints are almost never met exactly by a continuous search.
   Use a tolerance, such as `"abs(a - b) < 0.1"`.
-- `n_constr_from_bank=False` ignores the bank's constraints.
+- Some algorithms, such as MOEA/D, refuse problems with constraints.
+  `n_constr_from_bank=False` ignores the bank's constraints.
 
 The amounts come from `ParameterBank.constraint_violations`, which you can
 also call yourself.
@@ -117,7 +117,7 @@ also call yourself.
 ## Integer parameters
 
 Int and bool parameters are handled by rounding, not by pymoo's mixed
-variables. That keeps every real-valued algorithm available. The objective,
+variables. That keeps pymoo's real-valued algorithms available. The objective,
 the constraints and `result_to_dataframe` always see whole numbers. Adding
 `repair=IntegerRepair()` to the algorithm rounds the population as well, so
 pymoo can recognize and drop candidates that would evaluate the same.

@@ -132,7 +132,7 @@ _NEGATED: dict[type[ast.cmpop], type[ast.cmpop]] = {
 
 def _numeric(x: Any) -> Any:
     """Treat bool arrays as 0/1 integers in arithmetic, as Python does for bools."""
-    if isinstance(x, np.ndarray) and x.dtype == bool:
+    if isinstance(x, (np.ndarray, np.bool_)) and x.dtype == bool:
         return x.astype(np.int64)
     return x
 
@@ -339,11 +339,11 @@ class Expression:
                 right = _numeric(self._eval(comp, values, ctx))
                 kind = _NEGATED[type(op)] if negate else type(op)
                 if kind in (ast.Lt, ast.LtE):
-                    parts.append(np.subtract(left, right))
+                    parts.append(left - right)
                 elif kind in (ast.Gt, ast.GtE):
-                    parts.append(np.subtract(right, left))
+                    parts.append(right - left)
                 elif kind is ast.Eq:
-                    parts.append(np.abs(np.subtract(left, right)))
+                    parts.append(np.abs(left - right))
                 else:
                     parts.append(np.where(np.not_equal(left, right), 0.0, 1.0))
                 left = right
@@ -351,7 +351,8 @@ class Expression:
         else:
             holds = np.asarray(self._eval(node, values, ctx)).astype(bool)
             return np.where(holds != negate, 0.0, 1.0)
-        return functools.reduce(np.maximum if all_must_hold else np.minimum, parts)
+        # fmin skips NaN: one alternative with a defined amount is enough.
+        return functools.reduce(np.maximum if all_must_hold else np.fmin, parts)
 
     def _eval(self, node: ast.AST, values: Mapping[str, Any], ctx: _Ctx) -> Any:
         if isinstance(node, ast.Constant):

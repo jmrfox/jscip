@@ -77,7 +77,7 @@ def from_unit(bank: ParameterBank, u: Any) -> np.ndarray:
         raise ValueError(f"Array has shape {u.shape}; expected width {bank.dim}.")
     t_low, t_high, log_mask, int_mask = _finite_box(bank)
     t = t_low + u * (t_high - t_low)
-    x = np.where(log_mask, 10.0**t, t)
+    x = np.where(log_mask, 10.0 ** np.where(log_mask, t, 0.0), t)
     # Clip to the box: 10 ** log10(high) can miss high by a rounding step, and
     # u outside [0, 1] would extrapolate past the bounds.
     low, high, _, _ = dim_info(bank)

@@ -77,6 +77,26 @@ def test_unit_problem_gives_the_objective_full_parameter_sets():
     assert isinstance(seen[0]["n_seg"], int)
 
 
+def test_log_uniform_priors_are_searched_once_in_log_space():
+    bank = ParameterBank(
+        {
+            "g": IndependentScalarParameter(
+                1e-9,
+                is_sampled=True,
+                distribution={"kind": "loguniform", "low": 1e-12, "high": 1e-6},
+            )
+        }
+    )
+    problem = BankProblem(bank, lambda ps: ps["g"], n_obj=1)
+    F = problem.evaluate(np.array([[0.0], [0.5], [1.0]]))
+    np.testing.assert_allclose(F[:, 0], [1e-12, 1e-9, 1e-6])
+    # The first generation is even across the six decades too.
+    X = initial_population(bank, 64, seed=0).get("X")[:, 0]
+    np.testing.assert_allclose(np.histogram(X, 4, (0, 1))[0], 16, atol=1)
+    raw = initial_population(bank, 64, seed=0, space="raw").get("X")[:, 0]
+    np.testing.assert_allclose(raw, 10 ** (6 * X - 12))
+
+
 def test_raw_problem_uses_the_banks_bounds():
     problem = BankProblem(neuron_bank(), tau_and_voltage, n_obj=2, space="raw")
     np.testing.assert_allclose(problem.xl, [1e-10, -80e-3, 1])
@@ -214,6 +234,23 @@ def test_integer_repair_rounds_only_integer_variables(space):
     np.testing.assert_array_equal(
         problem.bank.array_to_dataframe(problem.to_values(X))["n_seg"], np.round(n_seg)
     )
+
+
+def test_raw_values_match_what_the_objective_saw():
+    bank = ParameterBank(
+        {
+            "n": IndependentScalarParameter(3, is_sampled=True, range=(1, 9)),
+            "flag": IndependentScalarParameter(
+                True, is_sampled=True, range=(False, True)
+            ),
+        }
+    )
+    problem = BankProblem(bank, lambda ps: (ps["n"], float(ps["flag"])), 2, space="raw")
+    X = np.array([[2.153, 0.949], [3.3, 0.5], [2.5, 0.2]])
+    F = problem.evaluate(X)
+    np.testing.assert_array_equal(problem.to_values(X), F)
+    repaired = IntegerRepair()(problem, Population.new(X=X.copy())).get("X")
+    np.testing.assert_array_equal(repaired, F)
 
 
 # ------------------------------------------------------- initial population

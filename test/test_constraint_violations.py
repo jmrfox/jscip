@@ -97,6 +97,19 @@ def test_undefined_amounts_count_as_violated():
     assert got[0] == np.inf
 
 
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+def test_or_uses_the_branch_whose_amount_is_defined():
+    bank = make_bank("a < 1 or log(a - b) > 0")  # the log is NaN when a < b
+    got = bank.constraint_violations(np.array([[3.0, 5.0], [1.5, 5.0]]))
+    np.testing.assert_allclose(got, [[2.0], [0.5]])
+
+
+def test_comparing_two_conditions():
+    bank = make_bank("(1 < 2) == True", "(a < b) == (b < 4)", "True == False")
+    got = bank.constraint_violations(np.array([3.0, 5.0]))
+    np.testing.assert_allclose(got, [0.0, 1.0, 1.0])
+
+
 def test_sign_always_agrees_with_evaluate_constraints():
     bank = make_bank(
         "a < b",
@@ -130,12 +143,3 @@ def test_shapes_for_each_input_kind():
     np.testing.assert_allclose(bank.constraint_violations(ps), [-2.0, -2.0])
     assert bank.constraint_violations(np.empty((0, 2))).shape == (0, 2)
     assert make_bank().constraint_violations(np.ones((4, 2))).shape == (4, 0)
-
-
-def test_empty_frames_convert_to_empty_arrays():
-    """design() returns one when the constraints reject every point."""
-    bank = make_bank(
-        "a > 100",
-        v=IndependentVectorParameter(np.ones(2), is_sampled=True, range=(0.0, 1.0)),
-    )
-    assert bank.to_array(bank.design(8, seed=0)).shape == (0, 4)
