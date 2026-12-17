@@ -181,6 +181,7 @@ See the [`examples/`](examples/) directory for complete workflows:
 - `hypergrid.py`: grids
 - `merge.py`: merging banks
 - `integration.py`: flat arrays for optimizers
+- `sbi_passive_membrane.py`: simulation-based inference with `sbi` (needs `jscip[sbi]`)
 
 ## API Reference
 

@@ -13,6 +13,7 @@ nav:
       - SALib: adapters/salib.md
       - BluePyOpt: adapters/bluepyopt.md
       - DEAP: adapters/deap.md
+      - sbi: adapters/sbi.md
   - API Reference: api.md
 
 plugins:

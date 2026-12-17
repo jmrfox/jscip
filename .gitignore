@@ -212,3 +212,6 @@ __marimo__/
 
 # todo
 TODO.md
+
+# Training logs written by sbi
+sbi-logs/

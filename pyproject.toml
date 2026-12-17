@@ -45,9 +45,11 @@ optuna = ["optuna>=4.0"]
 pymoo = ["pymoo>=0.6.1.6"]
 deap = ["deap>=1.4"]
 bluepyopt = ["bluepyopt>=1.14", "deap>=1.4"]
+sbi = ["sbi>=0.26"]
 
 [tool.pytest.ini_options]
 testpaths = ["test"]
+markers = ["slow: end-to-end runs that take more than a few seconds"]
 
 [tool.ruff]
 line-length = 88
@@ -110,6 +112,16 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 module = ["bluepyopt.*", "deap.*", "optuna.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "torch.*"
+ignore_missing_imports = true
+
+# torch is optional, so its classes are Any when it is not installed.
+[[tool.mypy.overrides]]
+module = "jscip.adapters.sbi"
+disallow_subclassing_any = false
+disallow_untyped_calls = false
 
 [[tool.mypy.overrides]]
 module = "jscip.parameter_set"
