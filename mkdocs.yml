@@ -1,12 +1,47 @@
 site_name: jscip
-site_description: Framework for managing numerical parameters with optional sampling and constraints.
+site_description: Parameters for scientific models, with priors, constraints, sampling and adapters for optimizers.
+site_url: https://jmrfox.github.io/jscip/
+repo_url: https://github.com/jmrfox/jscip
+repo_name: jmrfox/jscip
+edit_uri: edit/main/docs/
 
 theme:
   name: material
+  features:
+    - navigation.sections
+    - navigation.indexes
+    - navigation.footer
+    - navigation.top
+    - content.code.copy
+    - content.action.edit
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
 
 nav:
   - Home: index.md
+  - Getting started: getting-started.md
+  - Tutorial: tutorial.md
+  - User guide:
+      - Parameters and priors: guide/parameters.md
+      - Log scale and the unit cube: guide/log-scale.md
+      - Constraints and expressions: guide/constraints.md
+      - Derived and vector parameters: guide/derived-and-vectors.md
+      - Sampling and designs: guide/sampling.md
+      - Saving and loading: guide/saving.md
   - Adapters:
+      - adapters/index.md
       - Optuna: adapters/optuna.md
       - pymoo: adapters/pymoo.md
       - CMA-ES: adapters/cma.md
@@ -14,7 +49,35 @@ nav:
       - BluePyOpt: adapters/bluepyopt.md
       - DEAP: adapters/deap.md
       - sbi: adapters/sbi.md
-  - API Reference: api.md
+  - Examples: examples.md
+  - API reference:
+      - api/index.md
+      - Bank: api/bank.md
+      - Parameters: api/parameters.md
+      - Distributions: api/distributions.md
+      - Constraints and expressions: api/constraints.md
+      - Transforms: api/transforms.md
+      - Designs: api/design.md
+      - Saving and loading: api/io.md
+      - Adapters: api/adapters.md
+  - Migrating from 0.1: migrating.md
+  - Changelog: changelog.md
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.snippets:
+      base_path: ["."]
+      check_paths: true
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
 
 plugins:
   - search
@@ -23,9 +86,23 @@ plugins:
       handlers:
         python:
           options:
+            extensions:
+              - tools/griffe_docstrings.py
             docstring_style: google
+            docstring_section_style: list
             show_source: true
             show_bases: false
             show_root_heading: false
+            show_root_toc_entry: false
             show_signature_annotations: true
+            separate_signature: true
+            show_symbol_type_heading: true
+            show_symbol_type_toc: true
+            heading_level: 2
             members_order: source
+
+validation:
+  nav:
+    omitted_files: warn
+  links:
+    anchors: warn

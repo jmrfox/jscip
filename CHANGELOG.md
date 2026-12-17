@@ -16,6 +16,9 @@
 
 ### Added
 
+- **New documentation**: getting started, a tutorial, a user guide, an
+  adapters overview, an examples gallery and a migration page. CI runs every
+  code block and example in it.
 - **Optuna adapter** (`jscip.adapters.optuna`, `pip install "jscip[optuna]"`):
   `suggest`, `make_objective`, `constraints_func`, `enqueue_design` and
   `study_to_dataframe` run Optuna studies over a bank, with constraints,
@@ -62,7 +65,7 @@
 - `from_unit` no longer emits overflow warnings for linear parameters with
   values above about 308.
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-17)
 
 The foundations release: real priors, reproducible and fast sampling, unit-cube
 maps, space-filling designs and config files. These give optimizer and
