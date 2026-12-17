@@ -135,3 +135,20 @@ def test_design_rejects_mvnormal_vectors():
     )
     with pytest.raises(ValueError, match="mvnormal"):
         bank.design(8)
+
+
+@pytest.mark.parametrize("array_mode", [False, True])
+def test_design_with_no_feasible_point_is_an_empty_array(array_mode):
+    bank = ParameterBank(
+        {
+            "a": IndependentScalarParameter(0.5, is_sampled=True, range=(0.0, 1.0)),
+            "v": IndependentVectorParameter(
+                [0.5, 0.5], is_sampled=True, range=(0.0, 1.0)
+            ),
+        },
+        constraints=["a > 2"],
+        array_mode=array_mode,
+    )
+    points = bank.design(4, seed=0)
+    assert len(points) == 0
+    assert bank.to_array(points).shape == (0, 3)

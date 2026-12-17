@@ -29,6 +29,8 @@ pip install -e .
 
 YAML support is an optional extra: `pip install ".[yaml]"`.
 
+[Optuna](adapters/optuna.md) studies over a bank: `pip install ".[optuna]"`.
+
 This project uses Hatchling as the build backend (configured in `pyproject.toml`).
 
 ## Quick Start
@@ -76,7 +78,7 @@ bank["T_ms"].value = 100    # stored as 100.0 (the type follows the first value)
 
 | Class | What it holds |
 | --- | --- |
-| `IndependentScalarParameter(value, is_sampled=False, range=None, distribution=None, scale="linear", ...)` | One int, float or bool, fixed or sampled. |
+| `IndependentScalarParameter(value, is_sampled=False, range=None, distribution=None, scale=None, ...)` | One int, float or bool, fixed or sampled. |
 | `IndependentVectorParameter(value, is_sampled=False, range=None, distribution="uniform", cov=None, mean=None, scale="linear")` | A 1D array; element-wise uniform or a multivariate normal truncated to `range`. |
 | `DerivedScalarParameter(function_or_expression)` | A value computed from other parameters. May use other derived parameters, in any order. |
 | `DerivedVectorParameter(function, output_shape)` | An array computed from other parameters. |
@@ -88,7 +90,7 @@ bank["T_ms"].value = 100    # stored as 100.0 (the type follows the first value)
 A sampled scalar parameter needs a `range` or a `distribution`:
 
 - **No distribution**: uniform over `range`; log-uniform when `scale="log"`; uniform over the integers `low..high` for int parameters; a fair coin for bool parameters.
-- **A distribution**: a config dict, `{"kind": ..., ...}`, or a frozen `scipy.stats` distribution. Kinds: `uniform`, `loguniform`, `normal`, `lognormal`, `expon`, `gamma`, `beta` (float), `poisson`, `binomial`, `randint` (int), `bernoulli` (bool), and `scipy` (`{"kind": "scipy", "name": "t", "args": [3]}`). A distribution whose values don't fit the parameter type is rejected.
+- **A distribution**: a config dict, `{"kind": ..., ...}`, or a frozen `scipy.stats` distribution. Kinds: `uniform`, `loguniform`, `normal`, `lognormal`, `expon`, `gamma`, `beta` (float), `poisson`, `binomial`, `randint` (int), `bernoulli` (bool), and `scipy` (`{"kind": "scipy", "name": "t", "args": [3]}`). A distribution whose values don't fit the parameter type is rejected. A sampled parameter with a `loguniform` prior gets `scale="log"` automatically.
 - **Both**: the distribution is truncated to the range and renormalized. Sampling uses the inverse CDF, so truncation is exact.
 
 `bank.log_prob(x)` adds up each sampled parameter's log density (or log mass), under that truncated, renormalized prior. It is `-inf` outside a parameter's support and for any set that breaks a constraint. Constraints do not renormalize the prior. Fixed parameters add nothing. It accepts a `ParameterSet`, a list of them, a `DataFrame`, or an array of shape `(dim,)` or `(n, dim)`, and is vectorized.
