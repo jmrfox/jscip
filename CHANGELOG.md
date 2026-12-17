@@ -20,6 +20,15 @@
   `suggest`, `make_objective`, `constraints_func`, `enqueue_design` and
   `study_to_dataframe` run Optuna studies over a bank, with constraints,
   multi-objective studies and starting points drawn from the prior.
+- **pymoo adapter** (`jscip.adapters.pymoo`, `pip install "jscip[pymoo]"`):
+  runs multi-objective optimizers such as NSGA-II on a bank. `BankProblem`
+  maps the bank's bounds, log scales and constraints to a pymoo problem,
+  `initial_population` starts it from a space-filling design,
+  `IntegerRepair` rounds int and bool parameters, and `result_to_dataframe`
+  returns the Pareto set.
+- `ParameterBank.constraint_violations(x)`: how far each parameter set is
+  from satisfying each constraint. Expression strings give real amounts
+  (`"a < b"` gives `a - b`); Python callables give 1 or 0.
 - **BluePyOpt adapter** (`pip install "jscip[bluepyopt]"`):
   `jscip.adapters.bluepyopt.BankEvaluator` turns a bank and an objective
   function into a BluePyOpt evaluator.
@@ -38,6 +47,8 @@
 - `to_array`, and `sample`/`design` in `array_mode`, return an empty
   `(0, dim)` array for zero rows, for example when the constraints reject
   every point of a design. They used to raise `ValueError`.
+- `from_unit` no longer emits overflow warnings for linear parameters with
+  values above about 308.
 
 ## 0.2.0 (unreleased)
 

@@ -41,6 +41,7 @@ yaml = [
     "pyyaml>=6.0",
 ]
 optuna = ["optuna>=4.0"]
+pymoo = ["pymoo>=0.6.1.6"]
 deap = ["deap>=1.4"]
 bluepyopt = ["bluepyopt>=1.14", "deap>=1.4"]
 
@@ -92,6 +93,14 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 module = "pandas.*"
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "pymoo.*"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "jscip.adapters.pymoo"
+disallow_subclassing_any = false  # pymoo has no type information
 
 [[tool.mypy.overrides]]
 module = "yaml.*"

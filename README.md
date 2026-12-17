@@ -39,6 +39,8 @@ YAML support is an optional extra: `pip install ".[yaml]"`.
 
 [Optuna](https://jmrfox.github.io/jscip/adapters/optuna/) studies over a bank: `pip install ".[optuna]"`.
 
+[pymoo](https://jmrfox.github.io/jscip/adapters/pymoo/) multi-objective optimization over a bank: `pip install ".[pymoo]"`.
+
 [SALib](https://jmrfox.github.io/jscip/adapters/salib/) sensitivity analysis over a bank: `pip install ".[salib]"`.
 
 Genetic algorithms over a bank: [BluePyOpt](https://jmrfox.github.io/jscip/adapters/bluepyopt/) with `pip install ".[bluepyopt]"`, or [DEAP](https://jmrfox.github.io/jscip/adapters/deap/) with `pip install ".[deap]"`.

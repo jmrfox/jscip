@@ -75,6 +75,28 @@ jobs:
       - name: Run example
         run: python examples/optuna_fit_cell.py
 
+  adapter-pymoo:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        pymoo: [ 'pymoo==0.6.1.6', 'pymoo' ]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: |
+          python -m pip install -U pip
+          pip install -U pytest
+          pip install ".[pymoo]" "${{ matrix.pymoo }}"
+      - name: Check that the adapter imports (its tests skip without pymoo)
+        run: python -c "import jscip.adapters.pymoo"
+      - name: Run tests
+        run: pytest -v test/test_adapter_pymoo.py
+      - name: Run example
+        run: python examples/pymoo_rate_energy.py
+
   adapter-salib:
     runs-on: ubuntu-latest
     strategy:

@@ -8,6 +8,7 @@ nav:
   - Home: index.md
   - Adapters:
       - Optuna: adapters/optuna.md
+      - pymoo: adapters/pymoo.md
       - SALib: adapters/salib.md
       - BluePyOpt: adapters/bluepyopt.md
       - DEAP: adapters/deap.md

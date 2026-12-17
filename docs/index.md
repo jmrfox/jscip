@@ -31,6 +31,8 @@ YAML support is an optional extra: `pip install ".[yaml]"`.
 
 [Optuna](adapters/optuna.md) studies over a bank: `pip install ".[optuna]"`.
 
+[pymoo](adapters/pymoo.md) multi-objective optimization over a bank: `pip install ".[pymoo]"`.
+
 [SALib](adapters/salib.md) sensitivity analysis over a bank: `pip install ".[salib]"`.
 
 Genetic algorithms over a bank: [BluePyOpt](adapters/bluepyopt.md) with `pip install ".[bluepyopt]"`, or [DEAP](adapters/deap.md) with `pip install ".[deap]"`.
