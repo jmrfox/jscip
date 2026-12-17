@@ -1,12 +1,14 @@
 # Optuna
 
-`jscip.adapters.optuna` runs [Optuna](https://optuna.org) studies (TPE, NSGA-II and Optuna's other samplers) over a `ParameterBank`. Your function receives a complete `ParameterSet`. The adapter handles the search space, the constraints and the results.
+`jscip.adapters.optuna` runs [Optuna](https://optuna.org) studies (TPE, NSGA-II and Optuna's other samplers) over a [`ParameterBank`](../index.md). Your function receives a complete `ParameterSet`. The adapter handles the search space, the constraints and the results.
 
 ```bash
 pip install ".[optuna]"     # from a clone of jscip; Optuna 4.0 or later
 ```
 
-## Fit a cell
+## Quick start
+
+This toy loss only looks at the membrane time constant, so many conductance pairs fit equally well. Put your simulation in its place.
 
 ```python
 import optuna
@@ -28,15 +30,17 @@ bank = ParameterBank(
 )
 
 def loss(ps):                       # ps is a full ParameterSet
-    return abs(ps["tau"] - 0.02)    # run your simulation here
+    return abs(ps["tau"] - 0.02)
 
 study = optuna.create_study(sampler=optuna.samplers.TPESampler(seed=0))
-enqueue_design(study, bank, 32, seed=0)
+enqueue_design(study, bank, 32, seed=0)  # first trials: points that follow the priors
 study.optimize(make_objective(bank, loss), n_trials=200)
 
 best = suggest(bank, study.best_trial)   # the best ParameterSet
-df = study_to_dataframe(bank, study)     # every trial, derived values included
+df = study_to_dataframe(bank, study)     # one row per trial, derived values included
 ```
+
+`suggest` on a finished trial reads back that trial's values; it does not ask for new ones. `study_to_dataframe` leaves out trials that never got all their parameters (still queued, or failed early), and raises an error if a completed trial lacks one of the bank's parameters.
 
 [`examples/optuna_fit_cell.py`](https://github.com/jmrfox/jscip/blob/main/examples/optuna_fit_cell.py) fits a voltage trace this way.
 
@@ -47,7 +51,7 @@ df = study_to_dataframe(bank, study)     # every trial, derived values included
 | float | `suggest_float(low, high)` |
 | float with `scale="log"` | `suggest_float(low, high, log=True)` |
 | int | `suggest_int(low, high)` |
-| bool | `suggest_categorical([False, True])` |
+| bool | `suggest_categorical([False, True])` (only the values its range allows) |
 | vector | one parameter per element: `"g_syn[0]"`, `"g_syn[1]"`, ... |
 | fixed, derived | not seen by Optuna; filled in by the bank |
 
@@ -56,11 +60,18 @@ Every sampled parameter needs finite bounds. If its prior is unbounded, give it 
 **Non-uniform priors do not carry over.** Optuna search spaces have only bounds and a scale, so a normal prior on a range is searched as if it were uniform there. To use the prior, start the study from it:
 
 ```python
-enqueue_design(study, bank, 32, method="sobol", seed=0)   # or "lhs", "halton", "grid"
+enqueue_design(study, bank, 32, method="sobol", seed=0)   # or "lhs", "halton"
+enqueue_design(study, bank, 3, method="grid")               # 3 points per dimension
 enqueue_design(study, bank, 32, method="prior", seed=0)   # random draws from bank.sample
 ```
 
-The queued points run first. After them the sampler is free to move anywhere inside the bounds. A design drops points that break a constraint, so it may queue fewer than `n`; the returned `DataFrame` holds the queued points. Each call queues new trials, so don't repeat it when you resume a stored study.
+The queued points run first and count towards `n_trials`. After them the sampler is free to move anywhere inside the bounds.
+
+- Sobol, LHS and Halton designs cover the space more evenly than random draws. Sobol is a good default.
+- For `"grid"`, `n` is the number of points **per dimension**, so the number of trials grows as `n ** dim`.
+- A design drops points that break a constraint, so it may queue fewer than `n`; the returned `DataFrame` holds the queued points. If no point is left, it raises `ValueError`. `"prior"` redraws instead, and always queues `n`.
+- A bank with an `"mvnormal"` vector needs `method="prior"`.
+- Each call queues new trials, so don't repeat it when you resume a stored study.
 
 ## Constraints
 
@@ -73,14 +84,14 @@ The queued points run first. After them the sampler is free to move anywhere ins
 
 Samplers can also learn from the constraints themselves:
 
-- **Optuna 5 and later:** `make_objective` reports them with `trial.set_constraint`. Nothing else is needed, and `study.best_trial` is always feasible.
-- **Optuna 4:** pass them to the sampler, for example `TPESampler(constraints_func=constraints_func(bank))`. Optuna 5 still accepts this argument but warns that it is deprecated.
+- **Optuna 5 and later:** `make_objective` reports them with `trial.set_constraint`, so the sampler needs no extra argument and `study.best_trial` is always feasible.
+- **Optuna 4:** pass them to the sampler, for example `TPESampler(constraints_func=constraints_func(bank))`, with `constraints_func` from `jscip.adapters.optuna`. Optuna 5 still accepts this argument but warns that it is deprecated.
 
 A jscip constraint is true or false, so a sampler sees how many are broken (1.0 each), not by how much.
 
 ## Several objectives
 
-Return one value per direction:
+Return one value per direction. Here `voltage_error` and `rate_error` stand for your own functions of a `ParameterSet`:
 
 ```python
 study = optuna.create_study(
@@ -106,6 +117,8 @@ def objective(trial):
         raise optuna.TrialPruned()
     ...
 ```
+
+This version does not report the constraints to Optuna. On Optuna 5, call `trial.set_constraint` if your sampler should learn from them. `study_to_dataframe` shows the bank's parameters only; use `study.trials_dataframe()` to see extra ones.
 
 ## Reference
 
