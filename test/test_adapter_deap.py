@@ -197,6 +197,27 @@ def test_own_individual_class_is_used():
         del creator.JscipTestFitness, creator.JscipTestInd
 
 
+def test_log_uniform_prior_is_searched_in_log10_exactly_once():
+    bank = ParameterBank(
+        {
+            "g": IndependentScalarParameter(
+                1e-8,
+                is_sampled=True,
+                distribution={"kind": "loguniform", "low": 1e-10, "high": 1e-6},
+            )
+        }
+    )
+    assert individual_to_instance(bank, [0.5])["g"] == pytest.approx(1e-8)
+    assert individual_to_instance(bank, [0.25])["g"] == pytest.approx(1e-9)
+    random.seed(0)
+    # A log-uniform prior is uniform in unit space: mean 1/2, sd 1/sqrt(12).
+    genes = np.array(toolbox_for(bank).population(n=2000))
+    assert genes.mean() == pytest.approx(0.5, abs=0.03)
+    assert genes.std() == pytest.approx(0.2887, abs=0.02)
+    raw = toolbox_for(bank, space="raw").population(n=2000)
+    assert np.mean(np.array(raw) < 1e-8) == pytest.approx(0.5, abs=0.05)
+
+
 # ------------------------------------------------------------ hof_to_dataframe
 
 
