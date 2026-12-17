@@ -58,8 +58,10 @@ class TestTypeSupport:
         """Test type enforcement in value setter."""
         param = IndependentScalarParameter(value=1, param_type="int")
 
-        # Setting value should apply type constraint
-        param.value = 3.7
+        # 0.2.0: a fractional number is refused instead of truncated.
+        with pytest.raises(ValueError, match="whole number"):
+            param.value = 3.7
+        param.value = 3.0
         assert param.value == 3
         assert isinstance(param.value, int)
 
@@ -122,8 +124,10 @@ class TestTypeSupport:
         """Test type enforcement in vector value setter."""
         param = IndependentVectorParameter(value=[1, 2, 3], param_type="int")
 
-        # Setting value should apply type constraint
-        param.value = [1.7, 2.8, 3.9]
+        # 0.2.0: fractional numbers are refused instead of truncated.
+        with pytest.raises(ValueError, match="whole number"):
+            param.value = [1.7, 2.8, 3.9]
+        param.value = [1.0, 2.0, 3.0]
         assert param.value.tolist() == [1, 2, 3]
         assert all(isinstance(x, (int, np.integer)) for x in param.value)
 

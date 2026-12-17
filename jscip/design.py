@@ -11,6 +11,7 @@ instead.
 from __future__ import annotations
 
 import logging
+import operator
 from itertools import product
 from typing import TYPE_CHECKING, Any
 
@@ -83,7 +84,11 @@ def scalar_grid_points(
             )
     else:
         count = int(gp) if gp is not None else int(n)  # type: ignore[arg-type]
-        if param.range is not None:
+        if param.is_sampled:
+            # The prior's support: integers inside the range for int
+            # parameters, and e.g. [0, 1] for a beta prior on a wider range.
+            low, high = (float(v) for v in param.bounds)
+        elif param.range is not None:
             low, high = (float(v) for v in param.range)
         else:
             low, high = param.bounds
@@ -160,7 +165,13 @@ def design(
     """
     if method not in METHODS:
         raise ValueError(f"method must be one of {METHODS}, got {method!r}.")
-    if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+    if isinstance(n, (bool, np.bool_)):
+        raise ValueError("n must be a positive integer.")
+    try:
+        n = operator.index(n)
+    except TypeError:
+        raise ValueError("n must be a positive integer.") from None
+    if n < 1:
         raise ValueError("n must be a positive integer.")
     d = bank.dim
     if d == 0:

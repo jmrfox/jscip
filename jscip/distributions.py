@@ -63,6 +63,23 @@ _INT_ONLY = {"poisson", "binomial", "randint"}
 _BOOL_ONLY = {"bernoulli"}
 KINDS = sorted(_CONTINUOUS | _INT_ONLY | _BOOL_ONLY | {"scipy"})
 
+#: Keys each kind accepts (besides ``kind``). Anything else is an error, so a
+#: mistyped key such as ``"std"`` cannot silently fall back to a default.
+ALLOWED_KEYS: dict[str, set[str]] = {
+    "uniform": {"low", "high"},
+    "loguniform": {"low", "high"},
+    "normal": {"loc", "scale"},
+    "lognormal": {"s", "scale"},
+    "expon": {"scale"},
+    "gamma": {"a", "scale"},
+    "beta": {"a", "b"},
+    "bernoulli": {"p"},
+    "poisson": {"mu"},
+    "binomial": {"n", "p"},
+    "randint": {"low", "high"},
+    "scipy": {"name", "args", "kwds"},
+}
+
 
 def _require(config: dict[str, Any], *keys: str) -> list[Any]:
     missing = [k for k in keys if config.get(k) is None]
@@ -81,6 +98,10 @@ def _bounds_from(
             f"Distribution {config['kind']!r} needs 'low' and 'high' "
             "when the parameter has no range."
         )
+    if not (np.isfinite(low) and np.isfinite(high)):
+        raise ValueError(
+            f"Distribution {config['kind']!r} needs finite bounds, got {low}, {high}."
+        )
     if not low < high:
         raise ValueError(
             f"A sampled parameter needs low < high, got {low}, {high}; "
@@ -97,6 +118,12 @@ def frozen_from_config(
     unknown_kind = kind not in KINDS
     if unknown_kind:
         raise ValueError(f"Unknown distribution kind {kind!r}; use one of {KINDS}.")
+    extra = set(config) - {"kind"} - ALLOWED_KEYS[str(kind)]
+    if extra:
+        raise ValueError(
+            f"Distribution {kind!r} got unknown key(s) {sorted(extra)}; it accepts "
+            f"{sorted(ALLOWED_KEYS[str(kind)])}."
+        )
     if kind == "uniform":
         low, high = _bounds_from(config, range_)
         return stats.uniform(loc=low, scale=high - low)
@@ -201,28 +228,51 @@ class ScalarPrior:
         self.dist = dist
         self.discrete = is_discrete(dist)
         support_low, support_high = (float(x) for x in dist.support())
+        if np.isnan(support_low) or np.isnan(support_high):
+            raise ValueError(
+                f"Distribution {dist!r} has invalid parameters (for example a "
+                "scale <= 0): its support is undefined."
+            )
+        name = getattr(getattr(dist, "dist", None), "name", "")
+        self._flat = name == "uniform"
+        self._log_flat = name in ("loguniform", "reciprocal")
         if range_ is None:
-            self.low, self.high = support_low, support_high
-            self._truncated = False
+            low, high = support_low, support_high
         else:
             low, high = float(range_[0]), float(range_[1])
             if self.discrete:
                 low, high = float(np.ceil(low)), float(np.floor(high))
-            self.low = max(low, support_low)
-            self.high = min(high, support_high)
-            if self.low > self.high:
+            # scipy computes e.g. a uniform's top as loc + scale, which can
+            # miss the declared bound by a rounding step: snap to the range.
+            if _close(low, support_low):
+                support_low = low
+            if _close(high, support_high):
+                support_high = high
+            low, high = max(low, support_low), min(high, support_high)
+            if low > high:
                 raise ValueError(
                     f"Range {range_} does not overlap the distribution's "
                     f"support ({support_low}, {support_high})."
                 )
-            self._truncated = (self.low, self.high) != (support_low, support_high)
-        # CDF just below the interval and at its top.
-        below = self.low - 1 if self.discrete else self.low
-        self._cdf_low = float(dist.cdf(below)) if np.isfinite(below) else 0.0
-        self._cdf_high = float(dist.cdf(self.high)) if np.isfinite(self.high) else 1.0
-        mass = self._cdf_high - self._cdf_low
+        self.low, self.high = low, high
+        self._truncated = (low, high) != (support_low, support_high)
+        # In the upper tail, differences of CDFs near 1 lose precision; use
+        # the survival function (1 - CDF) there instead.
+        self._use_sf = (
+            not self.discrete and np.isfinite(low) and low > float(dist.median())
+        )
+        if self._use_sf:
+            self._edge_low = float(dist.sf(low))
+            self._edge_high = float(dist.sf(high)) if np.isfinite(high) else 0.0
+            mass = self._edge_low - self._edge_high
+        else:
+            below = low - 1 if self.discrete else low
+            self._edge_low = float(dist.cdf(below)) if np.isfinite(below) else 0.0
+            self._edge_high = float(dist.cdf(high)) if np.isfinite(high) else 1.0
+            mass = self._edge_high - self._edge_low
         if not mass > 0:
             raise ValueError(f"The distribution has no probability inside {range_}.")
+        self._mass = mass
         self._log_mass = float(np.log(mass)) if self._truncated else 0.0
 
     @property
@@ -231,15 +281,36 @@ class ScalarPrior:
         return self.low, self.high
 
     def ppf(self, u: np.ndarray) -> np.ndarray:
-        """Map ``u`` in [0, 1] to values through the (truncated) inverse CDF."""
-        u = np.asarray(u, dtype=float)
-        q = self._cdf_low + u * (self._cdf_high - self._cdf_low)
-        x = np.asarray(self.dist.ppf(q), dtype=float)
-        return np.clip(x, self.low, self.high)
+        """Map ``u`` in [0, 1] to values through the (truncated) inverse CDF.
+
+        The result is always finite and inside the support: ``u`` of exactly
+        0 or 1 on an unbounded side maps to the most extreme finite quantile.
+        """
+        u = np.clip(np.asarray(u, dtype=float), 0.0, 1.0)
+        if self._flat and np.isfinite(self.low) and np.isfinite(self.high):
+            x = self.low + u * (self.high - self.low)
+        elif self._log_flat:
+            lo, hi = np.log(self.low), np.log(self.high)
+            x = np.exp(lo + u * (hi - lo))
+        else:
+            tiny = np.finfo(float).tiny
+            if self._use_sf:
+                q = self._edge_low - u * self._mass
+                if not np.isfinite(self.high):
+                    q = np.maximum(q, tiny)
+                x = np.asarray(self.dist.isf(q), dtype=float)
+            else:
+                q = self._edge_low + u * self._mass
+                if not np.isfinite(self.low):
+                    q = np.maximum(q, tiny)
+                if not np.isfinite(self.high):
+                    q = np.minimum(q, np.nextafter(1.0, 0.0))
+                x = np.asarray(self.dist.ppf(q), dtype=float)
+        return np.asarray(np.clip(x, self.low, self.high), dtype=float)
 
     def sample(self, size: int, rng: np.random.Generator) -> np.ndarray:
         """Draw ``size`` values."""
-        if not self._truncated:
+        if not self._truncated and not (self._flat or self._log_flat):
             return np.asarray(self.dist.rvs(size=size, random_state=rng))
         return self.ppf(rng.uniform(size=size))
 
@@ -248,9 +319,20 @@ class ScalarPrior:
         x = np.asarray(x, dtype=float)
         inside = (x >= self.low) & (x <= self.high)
         with np.errstate(divide="ignore", invalid="ignore"):
-            if self.discrete:
-                lp = self.dist.logpmf(x)
+            if self._flat:
+                lp = np.full(x.shape, -np.log(self.high - self.low))
+            elif self._log_flat:
+                lp = -np.log(x) - np.log(np.log(self.high) - np.log(self.low))
+            elif self.discrete:
+                lp = self.dist.logpmf(x) - self._log_mass
             else:
-                lp = self.dist.logpdf(x)
-        lp = np.where(inside, lp - self._log_mass, -np.inf)
+                lp = self.dist.logpdf(x) - self._log_mass
+        lp = np.where(inside, lp, -np.inf)
         return np.asarray(lp, dtype=float)
+
+
+def _close(a: float, b: float) -> bool:
+    """Equal up to a few rounding steps (both finite)."""
+    if not (np.isfinite(a) and np.isfinite(b)):
+        return a == b
+    return abs(a - b) <= 1e-9 * max(1.0, abs(a), abs(b))

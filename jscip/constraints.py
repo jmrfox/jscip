@@ -12,7 +12,7 @@ A constraint says which parameter sets are valid. It can be:
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any
 
 import numpy as np
@@ -61,15 +61,26 @@ class Constraint:
         """Evaluate on one parameter set."""
         return bool(self.function(ps))
 
-    def evaluate(self, batch: Batch, order: list[str]) -> np.ndarray:
+    def evaluate(
+        self, batch: Batch, order: list[str], scope: Collection[str] | None = None
+    ) -> np.ndarray:
         """Evaluate on a batch and return a boolean mask (one per row)."""
         n = len(batch)
-        if self.expression is not None:
-            result = self.function(batch.columns)
-        elif self.vectorized:
-            result = self.function(batch.frame(order))
-        else:
-            result = [_check_bool(self.function(ps)) for ps in batch.rows(order)]
+        try:
+            if isinstance(self.function, Expression):
+                result: Any = self.function.evaluate_batch(batch.columns, n, scope)
+            elif self.vectorized:
+                result = self.function(batch.frame(order))
+            else:
+                result = [_check_bool(self.function(ps)) for ps in batch.rows(order)]
+        except KeyError as e:
+            key = e.args[0] if e.args else None
+            if isinstance(key, str) and key not in batch.columns:
+                raise KeyError(
+                    f"Constraint {self!r} uses {key!r}, which is not a parameter "
+                    "in the bank."
+                ) from e
+            raise
         mask = np.asarray(result)
         if mask.shape == ():
             mask = np.full(n, bool(mask))

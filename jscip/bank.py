@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import math
+import operator
 from collections.abc import Iterator, Sequence
 from typing import Any, Literal
 
@@ -22,7 +23,9 @@ import numpy as np
 import pandas as pd
 
 from ._batch import Batch
+from ._rng import SeedLike, resolve_rng
 from .constraints import Constraint, ConstraintLike, as_constraint
+from .expressions import Expression
 from .parameter_set import ParameterSet
 from .parameters import (
     DerivedScalarParameter,
@@ -48,7 +51,18 @@ _PARAM_CLASSES = (
     DerivedScalarParameter,
     DerivedVectorParameter,
 )
-SeedLike = int | np.random.SeedSequence | np.random.Generator | None
+#: Largest candidate batch drawn at once during rejection sampling.
+MAX_BATCH_ROWS = 250_000
+
+
+def _as_size(size: Any) -> int:
+    """Accept Python and NumPy integers (not bools) as a size."""
+    if isinstance(size, (bool, np.bool_)):
+        raise ValueError("Size must be None, an integer, or a tuple.")
+    try:
+        return operator.index(size)
+    except TypeError:
+        raise ValueError("Size must be None, an integer, or a tuple.") from None
 
 
 class ConstraintSamplingError(RuntimeError):
@@ -72,18 +86,6 @@ class ConstraintSamplingError(RuntimeError):
             f"{self.acceptance_rate:.4%}). Relax the constraints or raise "
             "max_attempts."
         )
-
-
-def resolve_rng(seed: SeedLike = None, rng: SeedLike = None) -> np.random.Generator:
-    """Return a ``numpy.random.Generator`` from ``seed`` or ``rng``.
-
-    Either may be an int, a ``SeedSequence`` or a ``Generator``; give at
-    most one. With neither, a fresh unpredictable generator is used.
-    """
-    if seed is not None and rng is not None:
-        raise ValueError("Pass either seed or rng, not both.")
-    source = rng if rng is not None else seed
-    return np.random.default_rng(source)
 
 
 class ParameterBank:
@@ -399,7 +401,10 @@ class ParameterBank:
             return np.stack([param.compute(ps) for ps in rows])
         assert isinstance(param, DerivedScalarParameter)
         if param.expression is not None:
-            values = np.asarray(param.function(batch.columns))
+            assert isinstance(param.function, Expression)
+            values = param.function.evaluate_batch(
+                batch.columns, n, scope=set(self.parameters)
+            )
         elif param.vectorized:
             values = np.asarray(param.function(batch.frame(self._present_order(batch))))
         else:
@@ -421,12 +426,18 @@ class ParameterBank:
         pending = self.derived_names
         while pending:
             deferred: list[str] = []
-            last_error: KeyError | None = None
+            last_error: Exception | None = None
             for name in pending:
                 try:
                     batch.columns[name] = self._compute_derived_column(name, batch)
-                except KeyError as e:
-                    key = e.args[0] if e.args else None
+                except (KeyError, AttributeError) as e:
+                    # ps["x"] raises KeyError, ps.x raises AttributeError.
+                    if isinstance(e, AttributeError):
+                        key = getattr(e, "name", None)
+                        if key not in pending:
+                            raise
+                    else:
+                        key = e.args[0] if e.args else None
                     if key in pending:
                         deferred.append(name)
                         last_error = e
@@ -449,10 +460,57 @@ class ParameterBank:
         mask = np.ones(len(batch), dtype=bool)
         if not self.constraints or len(batch) == 0:
             return mask
+        return np.all(self._constraint_matrix(batch), axis=1)
+
+    def _constraint_matrix(self, batch: Batch) -> np.ndarray:
+        out = np.ones((len(batch), len(self.constraints)), dtype=bool)
+        if len(batch) == 0:
+            return out
         order = self._present_order(batch)
-        for c in self.constraints:
-            mask &= as_constraint(c).evaluate(batch, order)
-        return mask
+        scope = set(self.parameters)
+        for j, c in enumerate(self.constraints):
+            out[:, j] = as_constraint(c).evaluate(batch, order, scope)
+        return out
+
+    def evaluate_constraints(self, x: Any) -> np.ndarray:
+        """Each constraint's result for each parameter set.
+
+        Args:
+            x: Anything :meth:`log_prob` accepts (arrays of sampled values,
+                ``ParameterSet``s, a ``DataFrame``).
+
+        Returns:
+            Boolean array of shape ``(n, n_constraints)``, or
+            ``(n_constraints,)`` for a single set. Ranges and priors are not
+            checked here; use :meth:`log_prob` for that.
+        """
+        batch, single = self._to_batch(x)
+        out = self._constraint_matrix(batch)
+        return out[0] if single else out
+
+    def is_feasible(self, x: Any) -> Any:
+        """Whether each parameter set satisfies every constraint.
+
+        Returns a bool for a single set, otherwise a boolean array of length n.
+        Ranges and priors are not checked; use :meth:`log_prob` for that.
+        """
+        batch, single = self._to_batch(x)
+        mask = np.all(self._constraint_matrix(batch), axis=1)
+        return bool(mask[0]) if single else mask
+
+    @property
+    def log_scale_mask(self) -> np.ndarray:
+        """Per sampled dimension: True where the parameter has ``scale="log"``."""
+        from .transforms import dim_info
+
+        return dim_info(self)[2]
+
+    @property
+    def integer_mask(self) -> np.ndarray:
+        """Per sampled dimension: True for int and bool parameters."""
+        from .transforms import dim_info
+
+        return dim_info(self)[3]
 
     def _draw(self, n: int, rng: np.random.Generator) -> Batch:
         """Draw n complete parameter sets that satisfy the constraints."""
@@ -475,6 +533,7 @@ class ParameterBank:
             rate = accepted / drawn
             need = n - accepted
             batch_size = math.ceil(1.2 * need / max(rate, 1.0 / self._max_attempts))
+            batch_size = min(batch_size, max(n, MAX_BATCH_ROWS))
         logger.debug("Constrained sampling: accepted %d of %d draws", accepted, drawn)
         full = Batch.concat(parts)
         return full.take(np.arange(n))
@@ -696,9 +755,12 @@ class ParameterBank:
             ParameterSet with fixed values filled in and derived values
             computed.
         """
+        if isinstance(theta, (list, tuple)):
+            theta = np.asarray(theta, dtype=float)
         if not isinstance(theta, np.ndarray):
             raise ValueError(
-                "Input must be a numpy array, instead got: " + str(type(theta))
+                "Input must be a numpy array or a list, instead got: "
+                + str(type(theta))
             )
         if theta.ndim != 1 or theta.shape[0] != self.dim:
             raise ValueError(
@@ -774,15 +836,14 @@ class ParameterBank:
             ConstraintSamplingError: If the constraints reject too many
                 draws.
         """
-        if size is not None and (
-            isinstance(size, bool) or not isinstance(size, (int, tuple))
-        ):
-            raise ValueError("Size must be None, an integer, or a tuple.")
+        if size is not None and not isinstance(size, tuple):
+            size = _as_size(size)
         if isinstance(size, tuple):
             if len(size) > 1 and not self.array_mode:
                 raise ValueError(
                     "Multiple dimensions are only supported for array_mode."
                 )
+            size = tuple(_as_size(k) for k in size)
             n = int(np.prod(size))
             if len(size) == 1:
                 size = size[0]
@@ -803,6 +864,11 @@ class ParameterBank:
         support and for sets that violate a constraint. Constraints are not
         renormalized. Fixed parameters do not contribute.
 
+        The density is with respect to each parameter's own value, also for
+        ``scale="log"`` parameters (a ``loguniform`` prior is ``1 / x``, not
+        flat). A sampler that works in unit or log coordinates must add the
+        Jacobian of its transform itself.
+
         Args:
             input: A ``ParameterSet``, a list of them, a ``DataFrame``, or an
                 array of sampled values with shape ``(dim,)`` or
@@ -818,7 +884,7 @@ class ParameterBank:
         for name, param in self._sampled_params():
             lp += param.log_prob(batch.columns[name])
         if self.constraints:
-            finite = np.flatnonzero(np.isfinite(lp))
+            finite = np.flatnonzero(lp > -np.inf)
             if finite.size:
                 sub = self._complete(self._cast_independents(batch.take(finite)))
                 lp[finite[~self._feasible(sub)]] = -np.inf

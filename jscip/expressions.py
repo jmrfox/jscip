@@ -27,7 +27,7 @@ from __future__ import annotations
 import ast
 import functools
 import operator
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import Any
 
 import numpy as np
@@ -38,15 +38,23 @@ def _reduce_last(fn: Callable[..., Any]) -> Callable[[Any], Any]:
 
     def reduce(x: Any) -> Any:
         arr = np.asarray(x)
-        return fn(arr, axis=-1) if arr.ndim else arr
+        # keepdims: a batch of vectors (n, k) gives (n, 1), lining up with
+        # batch scalars, which are evaluated with shape (n, 1).
+        return fn(arr, axis=-1, keepdims=True) if arr.ndim else arr
 
     return reduce
 
 
-def _variadic(fn: Callable[[Any, Any], Any]) -> Callable[..., Any]:
+def _variadic(
+    fn: Callable[[Any, Any], Any], reduce: Callable[..., Any]
+) -> Callable[..., Any]:
+    """``max(a, b, ...)`` is element-wise; ``max(v)`` reduces a vector."""
+
     def apply(*args: Any) -> Any:
         if not args:
             raise ValueError("min()/max() need at least one argument.")
+        if len(args) == 1:
+            return _reduce_last(reduce)(args[0])
         return functools.reduce(fn, args)
 
     return apply
@@ -66,14 +74,18 @@ FUNCTIONS: dict[str, Callable[..., Any]] = {
     "arctan": np.arctan,
     "floor": np.floor,
     "ceil": np.ceil,
-    "round": np.round,
-    "min": _variadic(np.minimum),
-    "max": _variadic(np.maximum),
+    "round": lambda x, digits=0.0: np.round(x, int(digits)),
+    "min": _variadic(np.minimum, np.min),
+    "max": _variadic(np.maximum, np.max),
     "where": np.where,
     "sum": _reduce_last(np.sum),
     "mean": _reduce_last(np.mean),
     "norm": _reduce_last(np.linalg.norm),
 }
+# Allowed number of positional arguments per function: (min, max or None).
+ARITY: dict[str, tuple[int, int | None]] = dict.fromkeys(FUNCTIONS, (1, 1))
+ARITY.update({"round": (1, 2), "min": (1, None), "max": (1, None), "where": (3, 3)})
+
 CONSTANTS: dict[str, float] = {"pi": float(np.pi), "e": float(np.e)}
 
 _BINOPS: dict[type[ast.operator], Callable[[Any, Any], Any]] = {
@@ -139,8 +151,41 @@ class Expression:
     def __hash__(self) -> int:
         return hash(self.source)
 
-    def __call__(self, values: Mapping[str, Any]) -> Any:
-        return self._eval(self._tree, values)
+    def __call__(
+        self, values: Mapping[str, Any], scope: Collection[str] | None = None
+    ) -> Any:
+        """Evaluate with ``values`` (one parameter set or a batch).
+
+        ``scope`` lists every parameter name of the bank. A name in the scope
+        but missing from ``values`` raises ``KeyError`` (it is not computed
+        yet), even if it is also a constant such as ``e``.
+        """
+        return self._eval(self._tree, values, scope)
+
+    def evaluate_batch(
+        self,
+        columns: Mapping[str, np.ndarray],
+        n: int,
+        scope: Collection[str] | None = None,
+    ) -> np.ndarray:
+        """Evaluate over a batch and return one value per row, shape ``(n,)``.
+
+        Scalar columns (shape ``(n,)``) are viewed as ``(n, 1)`` so that they
+        broadcast row by row against vector columns ``(n, k)``.
+        """
+        view = {k: (v[:, None] if v.ndim == 1 else v) for k, v in columns.items()}
+        out = np.asarray(self._eval(self._tree, view, scope))
+        if out.ndim == 0:
+            return np.full(n, out.item())
+        if out.shape == (n, 1):
+            return out[:, 0]
+        if out.shape == (1, 1):
+            return np.full(n, out[0, 0])
+        raise ValueError(
+            f"Expression {self.source!r} gives shape {out.shape} for a batch of "
+            f"{n}; it must give one value per parameter set (reduce vectors "
+            "with sum, mean, norm, min or max)."
+        )
 
     def _check(self, node: ast.AST) -> set[str]:
         """Validate ``node`` and return the parameter names it uses."""
@@ -153,7 +198,7 @@ class Expression:
         if isinstance(node, ast.Name):
             if node.id in FUNCTIONS:
                 raise ValueError(f"{node.id!r} is a function; call it with ().")
-            return set() if node.id in CONSTANTS else {node.id}
+            return {node.id}
         if isinstance(node, ast.BinOp) and type(node.op) in _BINOPS:
             return self._check(node.left) | self._check(node.right)
         if isinstance(node, ast.UnaryOp) and isinstance(
@@ -189,6 +234,24 @@ class Expression:
                     f"Only these functions may be called in an expression: "
                     f"{sorted(FUNCTIONS)} (in {self.source!r})."
                 )
+            low, high = ARITY[node.func.id]
+            count = len(node.args)
+            if (
+                count < low
+                or (high is not None and count > high)
+                or any(isinstance(a, ast.Starred) for a in node.args)
+            ):
+                expected = (
+                    f"{low}"
+                    if low == high
+                    else f"{low} to {high}"
+                    if high
+                    else f"{low} or more"
+                )
+                raise ValueError(
+                    f"{node.func.id}() takes {expected} argument(s), got {count} "
+                    f"(in {self.source!r})."
+                )
             names = set()
             for arg in node.args:
                 names |= self._check(arg)
@@ -197,7 +260,9 @@ class Expression:
             f"{type(node).__name__} is not allowed in expression {self.source!r}."
         )
 
-    def _eval(self, node: ast.AST, values: Mapping[str, Any]) -> Any:
+    def _eval(
+        self, node: ast.AST, values: Mapping[str, Any], scope: Collection[str] | None
+    ) -> Any:
         if isinstance(node, ast.Constant):
             # Integers become floats so ``**`` cannot build huge integers.
             if isinstance(node.value, int) and not isinstance(node.value, bool):
@@ -207,44 +272,44 @@ class Expression:
             # Parameter names win over the constants pi and e.
             if node.id in values:
                 return values[node.id]
-            if node.id in CONSTANTS:
+            if node.id in CONSTANTS and (scope is None or node.id not in scope):
                 return CONSTANTS[node.id]
-            return values[node.id]
+            raise KeyError(node.id)
         if isinstance(node, ast.BinOp):
             return _BINOPS[type(node.op)](
-                _numeric(self._eval(node.left, values)),
-                _numeric(self._eval(node.right, values)),
+                _numeric(self._eval(node.left, values, scope)),
+                _numeric(self._eval(node.right, values, scope)),
             )
         if isinstance(node, ast.UnaryOp):
-            operand = self._eval(node.operand, values)
+            operand = self._eval(node.operand, values, scope)
             if isinstance(node.op, ast.USub):
                 return -_numeric(operand)
             if isinstance(node.op, ast.UAdd):
                 return +_numeric(operand)
             return np.logical_not(operand)
         if isinstance(node, ast.Compare):
-            left = self._eval(node.left, values)
+            left = self._eval(node.left, values, scope)
             result: Any = True
             for op, comp in zip(node.ops, node.comparators, strict=True):
-                right = self._eval(comp, values)
+                right = self._eval(comp, values, scope)
                 result = np.logical_and(result, _CMPOPS[type(op)](left, right))
                 left = right
             return result
         if isinstance(node, ast.BoolOp):
             combine = np.logical_and if isinstance(node.op, ast.And) else np.logical_or
-            result = self._eval(node.values[0], values)
+            result = self._eval(node.values[0], values, scope)
             for value in node.values[1:]:
-                result = combine(result, self._eval(value, values))
+                result = combine(result, self._eval(value, values, scope))
             return result
         if isinstance(node, ast.IfExp):
             return np.where(
-                self._eval(node.test, values),
-                self._eval(node.body, values),
-                self._eval(node.orelse, values),
+                self._eval(node.test, values, scope),
+                self._eval(node.body, values, scope),
+                self._eval(node.orelse, values, scope),
             )
         if isinstance(node, ast.Call):
             assert isinstance(node.func, ast.Name)
-            args = [self._eval(a, values) for a in node.args]
+            args = [self._eval(a, values, scope) for a in node.args]
             return FUNCTIONS[node.func.id](*args)
         raise AssertionError(
             "unreachable: expression was validated"

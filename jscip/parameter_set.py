@@ -74,7 +74,7 @@ class ParameterSet(pd.Series):
                 data[key] = value.copy()
             else:
                 data[key] = value
-        result = ParameterSet(data)
+        result = ParameterSet(data, dtype=self.dtype)
         logger.debug("Copied ParameterSet: %s", result)
         return result
 

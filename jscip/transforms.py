@@ -43,11 +43,13 @@ def _finite_box(
     bank: ParameterBank,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     low, high, log_mask, int_mask = dim_info(bank)
-    bad = ~(np.isfinite(low) & np.isfinite(high))
+    # A log dimension also needs a positive lower bound (log10(0) = -inf).
+    bad = ~(np.isfinite(low) & np.isfinite(high)) | (log_mask & ~(low > 0))
     if bad.any():
         names = [n for n, b in zip(bank.dim_names, bad, strict=True) if b]
         raise ValueError(
-            f"to_unit/from_unit need finite bounds; give a range to {names}."
+            f"to_unit/from_unit need finite bounds (positive for scale='log'); "
+            f"give a range to {names}."
         )
     t_low = np.where(log_mask, np.log10(np.where(log_mask, low, 1.0)), low)
     t_high = np.where(log_mask, np.log10(np.where(log_mask, high, 1.0)), high)
@@ -76,5 +78,9 @@ def from_unit(bank: ParameterBank, u: Any) -> np.ndarray:
     t_low, t_high, log_mask, int_mask = _finite_box(bank)
     t = t_low + u * (t_high - t_low)
     x = np.where(log_mask, 10.0**t, t)
+    # Clip to the box: 10 ** log10(high) can miss high by a rounding step, and
+    # u outside [0, 1] would extrapolate past the bounds.
+    low, high, _, _ = dim_info(bank)
+    x = np.clip(x, low, high)
     x = np.where(int_mask, np.round(x), x)
     return np.asarray(x, dtype=float)

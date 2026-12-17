@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 from scipy import stats
 
+from ._rng import SeedLike, resolve_rng
 from .distributions import (
     ScalarPrior,
     check_kind_matches_type,
@@ -61,10 +62,27 @@ def cast_array(values: Any, param_type: ParamType | None) -> np.ndarray:
             arr = np.round(arr)
         return arr.astype(np.int64)
     if param_type == "bool":
+        if arr.dtype.kind == "f":
+            # A float in [0, 1] (an optimizer's coordinate) rounds at 0.5,
+            # matching from_unit, rather than "any nonzero is True".
+            return arr >= 0.5
         return arr.astype(bool)
     if param_type == "float":
         return arr.astype(float)
     return arr
+
+
+def _check_whole(value: Any, param_type: Any) -> None:
+    """Refuse to silently truncate a fractional number into an int parameter."""
+    if (
+        param_type == "int"
+        and isinstance(value, (float, np.floating))
+        and not float(value).is_integer()
+    ):
+        raise ValueError(
+            f"Cannot assign {value} to an int parameter: it is not a whole number. "
+            "Declare the parameter with a float value (e.g. 100.0) to store fractions."
+        )
 
 
 class IndependentParameter:
@@ -113,7 +131,16 @@ class IndependentParameter:
     @param_type.setter
     def param_type(self, param_type: ParamType | None) -> None:
         _check_param_type(param_type)
+        old = self._param_type
         self._param_type = param_type
+        try:
+            self._retype()
+        except ValueError:
+            self._param_type = old
+            raise
+
+    def _retype(self) -> None:
+        """Re-validate after ``param_type`` changes (subclasses rebuild)."""
 
     def _detect_type_from_value(self, value: Any) -> ParamType:
         """Detect ``'int'``, ``'float'`` or ``'bool'`` from a value."""
@@ -151,7 +178,7 @@ class IndependentParameter:
         return bool(value)
 
     def sample(
-        self, size: int | None = None, rng: np.random.Generator | None = None
+        self, size: int | None = None, rng: SeedLike = None, *, seed: SeedLike = None
     ) -> Any:
         """Draw values. Implemented by subclasses."""
         raise NotImplementedError("Subclasses must implement sample()")
@@ -312,6 +339,7 @@ class IndependentScalarParameter(IndependentParameter):
 
     @value.setter
     def value(self, value: Any) -> None:
+        _check_whole(value, self._param_type)
         value = self._apply_type_constraint(value)
         self._validate_value_and_range(value, self._range)
         if self._scale == "log" and value <= 0:
@@ -421,6 +449,16 @@ class IndependentScalarParameter(IndependentParameter):
         if range is not None and not (range[0] <= value <= range[1]):
             raise ValueError(f"Value {value} is not within the range {range}.")
 
+    def _retype(self) -> None:
+        old_value = self._value
+        self._value = self._apply_type_constraint(self._value)
+        try:
+            self._check_scale_fits()
+            self._prior = self._build_prior()
+        except ValueError:
+            self._value = old_value
+            raise
+
     def _check_scale_fits(self) -> None:
         if self._scale != "log":
             return
@@ -451,6 +489,7 @@ class IndependentScalarParameter(IndependentParameter):
                     raise ValueError(
                         "grid_points sequence must contain only numeric values."
                     )
+
         if grid_scale not in ("linear", "log"):
             raise ValueError("grid_scale must be 'linear' or 'log'.")
         if grid_scale == "log" and grid_points is not None:
@@ -464,6 +503,18 @@ class IndependentScalarParameter(IndependentParameter):
                     raise ValueError(
                         "Grid points must be positive for logarithmic scaling."
                     )
+        if (
+            grid_points is not None
+            and not isinstance(grid_points, int)
+            and self._range is not None
+        ):
+            outside = [
+                x for x in grid_points if not self._range[0] <= x <= self._range[1]
+            ]
+            if outside:
+                raise ValueError(
+                    f"grid_points {outside} lie outside the range {self._range}."
+                )
         if (
             isinstance(grid_points, int)
             and self._range is None
@@ -518,13 +569,19 @@ class IndependentScalarParameter(IndependentParameter):
     # ----------------------------------------------------------- behaviour
 
     def sample(
-        self, size: int | None = None, rng: np.random.Generator | None = None
+        self,
+        size: int | None = None,
+        rng: SeedLike = None,
+        *,
+        seed: SeedLike = None,
     ) -> Any:
         """Draw values from the prior, or return the fixed value.
 
         Args:
             size: Number of draws. ``None`` returns one value.
-            rng: NumPy random generator. A fresh one is used if omitted.
+            rng: NumPy random generator (advanced by the call).
+            seed: Seed for reproducible draws. Give ``rng`` or ``seed``, not
+                both; with neither, a fresh generator is used.
 
         Returns:
             One value of the parameter's type if ``size`` is ``None``,
@@ -534,7 +591,7 @@ class IndependentScalarParameter(IndependentParameter):
         if self._prior is None:
             draws = np.full(n, self._value)
         else:
-            draws = self._prior.sample(n, np.random.default_rng(rng))
+            draws = self._prior.sample(n, resolve_rng(seed, rng))
         draws = cast_array(draws, self._param_type)
         if size is None:
             return draws[0].item()
@@ -890,6 +947,8 @@ class IndependentVectorParameter(IndependentParameter):
 
     @value.setter
     def value(self, value: list[Any] | np.ndarray) -> None:
+        for v in np.ravel(np.asarray(value, dtype=object)):
+            _check_whole(v, self._param_type)
         if self._param_type is not None:
             value = np.array([self._apply_type_constraint(x) for x in value])
         new_value = self._validate_and_convert_value(value)
@@ -943,8 +1002,13 @@ class IndependentVectorParameter(IndependentParameter):
 
     @property
     def bounds(self) -> tuple[np.ndarray, np.ndarray]:
-        """Element-wise lowest and highest values (may be infinite)."""
+        """Element-wise lowest and highest values (may be infinite).
+
+        For int vectors these are the integers just inside the range.
+        """
         if self._range is not None:
+            if self._param_type == "int":
+                return np.ceil(self._range[0]), np.floor(self._range[1])
             return self._range
         if self._is_sampled:
             n = self._shape[0]
@@ -961,20 +1025,25 @@ class IndependentVectorParameter(IndependentParameter):
     __str__ = __repr__
 
     def sample(
-        self, size: int | None = None, rng: np.random.Generator | None = None
+        self,
+        size: int | None = None,
+        rng: SeedLike = None,
+        *,
+        seed: SeedLike = None,
     ) -> np.ndarray:
         """Draw vectors, or return the fixed value.
 
         Args:
             size: Number of draws. ``None`` returns one vector of shape
                 ``(N,)``; otherwise the result has shape ``(size, N)``.
-            rng: NumPy random generator. A fresh one is used if omitted.
+            rng: NumPy random generator (advanced by the call).
+            seed: Seed for reproducible draws (instead of ``rng``).
         """
         n = 1 if size is None else int(size)
         if not self._is_sampled:
             out = np.tile(self._value, (n, 1))
         else:
-            gen = np.random.default_rng(rng)
+            gen = resolve_rng(seed, rng)
             out = self._draw(n, gen)
             out = cast_array(out, self._param_type)
         return out[0].copy() if size is None else out
@@ -1028,7 +1097,8 @@ class IndependentVectorParameter(IndependentParameter):
             out = 10 ** (np.log10(low) + u * (np.log10(high) - np.log10(low)))
         else:
             out = low + u * (high - low)
-        return np.asarray(out, dtype=float)
+        # Keep box edges inside the range despite rounding (10 ** log10(high)).
+        return np.asarray(np.clip(out, low, high), dtype=float)
 
     def log_prob(self, x: np.ndarray) -> np.ndarray:
         """Log prior density of each row of ``x`` (shape ``(n, N)``).

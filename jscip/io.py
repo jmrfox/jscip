@@ -44,8 +44,10 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from .constraints import as_constraint
+from .expressions import CONSTANTS, Expression
 from .parameters import (
     DerivedScalarParameter,
+    DerivedVectorParameter,
     IndependentScalarParameter,
     IndependentVectorParameter,
 )
@@ -82,13 +84,20 @@ def bank_to_dict(bank: ParameterBank, callables: str = "error") -> dict[str, Any
         try:
             params[name] = p.to_config()
         except ValueError as e:
-            if callables == "skip":
+            # Only derived callables may be skipped: dropping an independent
+            # parameter would change the bank's dimension.
+            if callables == "skip" and isinstance(
+                p, (DerivedScalarParameter, DerivedVectorParameter)
+            ):
                 skipped.append(name)
                 continue
-            raise ValueError(
-                f"Cannot serialize parameter {name!r}: {e} "
-                "Use to_dict(callables='skip') to leave it out."
-            ) from e
+            hint = (
+                " Use to_dict(callables='skip') to leave it out."
+                if isinstance(p, (DerivedScalarParameter, DerivedVectorParameter))
+                else " Independent parameters cannot be skipped; describe its "
+                "distribution with a config dict or a scipy.stats distribution."
+            )
+            raise ValueError(f"Cannot serialize parameter {name!r}: {e}{hint}") from e
     constraints: list[str] = []
     for i, c in enumerate(bank.constraints):
         expr = as_constraint(c).expression
@@ -170,6 +179,18 @@ def bank_from_dict(data: dict[str, Any]) -> ParameterBank:
     constraints = list(data.get("constraints") or [])
     if not all(isinstance(c, str) for c in constraints):
         raise ValueError("Constraints in a config must be expression strings.")
+    known = set(params) | set(CONSTANTS)
+    expressions = [(f"constraint {c!r}", c) for c in constraints] + [
+        (f"parameter {name!r}", p.expression)
+        for name, p in params.items()
+        if isinstance(p, DerivedScalarParameter) and p.expression is not None
+    ]
+    for label, source in expressions:
+        unknown = sorted(set(Expression(source).names) - known)
+        if unknown:
+            raise ValueError(
+                f"The {label} uses {unknown}, which are not parameters in the config."
+            )
     return ParameterBank(
         params,
         constraints=constraints,
@@ -231,4 +252,25 @@ def to_yaml(bank: ParameterBank, path: Any = None, callables: str = "error") -> 
 
 def from_yaml(source: Any) -> ParameterBank:
     """See :meth:`ParameterBank.from_yaml`. Uses ``yaml.safe_load``."""
-    return bank_from_dict(_yaml().safe_load(_read_source(source)))
+    return bank_from_dict(_yaml().load(_read_source(source), Loader=_loader()))
+
+
+def _loader() -> Any:
+    """``yaml.SafeLoader`` that also reads ``1e-3`` as a float.
+
+    PyYAML follows YAML 1.1, where a float needs a dot (``1.0e-3``); YAML 1.2
+    and hand-written configs often omit it.
+    """
+    import re
+
+    yaml = _yaml()
+
+    class Loader(yaml.SafeLoader):  # type: ignore[misc,name-defined]
+        pass
+
+    Loader.add_implicit_resolver(
+        "tag:yaml.org,2002:float",
+        re.compile(r"^[-+]?(?:[0-9][0-9_]*)(?:\.[0-9_]*)?[eE][-+]?[0-9]+$"),
+        list("-+0123456789"),
+    )
+    return Loader
