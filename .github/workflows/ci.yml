@@ -139,6 +139,28 @@ jobs:
       - name: Run adapter example
         run: python examples/bluepyopt_passive_cell.py
 
+  adapter-cma:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # The oldest pycma we support, and the newest.
+        cma: [ 'cma==4.0.0', 'cma' ]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: |
+          python -m pip install -U pip
+          pip install -U pytest
+          pip install ".[cma]" "${{ matrix.cma }}"
+          python -c "import cma"  # the tests skip without it
+      - name: Run adapter tests
+        run: pytest -v test/test_adapter_cma.py
+      - name: Run adapter example
+        run: python examples/cma_fit_cell.py
+
   build:
     runs-on: ubuntu-latest
     steps:

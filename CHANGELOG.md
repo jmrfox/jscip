@@ -37,6 +37,11 @@
   population and bounded operators on a DEAP toolbox.
   `individual_to_instance` and `hof_to_dataframe` read the results of both.
 
+- **CMA-ES adapter** (`jscip.adapters.cma`, `pip install "jscip[cma]"`):
+  `minimize` fits a bank's sampled parameters with pycma, `BankCMA` is an
+  ask/tell loop for simulations run in parallel batches, and `cma_options`
+  sets up your own pycma code. Log scales, int and bool parameters, constraints
+  and failed (NaN) simulations are handled.
 - **SALib adapter** (`jscip.adapters.salib`, `pip install "jscip[salib]"`) for
   global sensitivity analysis. `sample` builds Sobol, Morris, FAST and Latin
   hypercube designs over a bank's priors, and `analyze` returns the indices
