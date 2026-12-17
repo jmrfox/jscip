@@ -16,9 +16,9 @@ jobs:
       - name: Install ruff
         run: python -m pip install -U ruff
       - name: Run ruff linter
-        run: ruff check jscip/ test/ examples/
+        run: ruff check jscip/ test/ examples/ tools/
       - name: Run ruff formatter check
-        run: ruff format --check jscip/ test/ examples/
+        run: ruff format --check jscip/ test/ examples/ tools/
 
   type-check:
     runs-on: ubuntu-latest
@@ -184,6 +184,25 @@ jobs:
         run: pytest -v test/test_adapter_sbi.py
       - name: Run example
         run: python examples/sbi_passive_membrane.py
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: |
+          python -m pip install -U pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install ".[yaml,optuna,salib,bluepyopt,deap,pymoo,cma,sbi]" --group docs
+      - name: Run the code in the docs and the examples
+        run: pytest -v test/test_docs.py
+        env:
+          DOCS_REQUIRE_ALL: '1'  # fail, not skip, when a package is missing
+      - name: Build the site
+        run: mkdocs build --strict
 
   build:
     runs-on: ubuntu-latest
