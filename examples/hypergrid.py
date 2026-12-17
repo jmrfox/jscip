@@ -5,9 +5,9 @@ with ParameterBank.compute_hypergrid() to generate systematic parameter grids.
 """
 
 from jscip import (
+    DerivedScalarParameter,
     IndependentScalarParameter,
     ParameterBank,
-    DerivedScalarParameter,
 )
 
 print("=" * 60)
@@ -109,8 +109,7 @@ grid3 = bank3.compute_hypergrid()
 print(f"Generated {len(grid3)} grid points")
 for i, point in enumerate(grid3):
     print(
-        f"  Point {i}: concentration={point['concentration']:.1f}, "
-        f"ph={point['ph']:.1f}"
+        f"  Point {i}: concentration={point['concentration']:.1f}, ph={point['ph']:.1f}"
     )
 
 # Example 4: Grid with derived parameters
@@ -172,14 +171,9 @@ print(f"Perimeter type: {perimeter.param_type}")
 # Show type enforcement in grid points
 print("\nGrid point types:")
 first_point = grid[0]
-print(f"  Mass: {type(first_point['mass'])} " f"(value: {first_point['mass']})")
-print(
-    f"  Velocity: {type(first_point['velocity'])} "
-    f"(value: {first_point['velocity']})"
-)
-print(
-    f"  Gravity: {type(first_point['gravity'])} " f"(value: {first_point['gravity']})"
-)
+print(f"  Mass: {type(first_point['mass'])} (value: {first_point['mass']})")
+print(f"  Velocity: {type(first_point['velocity'])} (value: {first_point['velocity']})")
+print(f"  Gravity: {type(first_point['gravity'])} (value: {first_point['gravity']})")
 
 # Auto-detection example
 auto_int_param = IndependentScalarParameter(value=42, grid_points=2)

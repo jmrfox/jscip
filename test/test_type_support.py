@@ -1,11 +1,12 @@
 """Tests for type support in parameter classes."""
 
-import pytest
 import numpy as np
+import pytest
+
 from jscip import (
+    DerivedScalarParameter,
     IndependentScalarParameter,
     IndependentVectorParameter,
-    DerivedScalarParameter,
     ParameterBank,
 )
 

@@ -140,7 +140,9 @@ def test_add_constraint():
 def test_add_constraint_invalid():
     bank = ParameterBank()
     with pytest.raises(ValueError, match="must be a callable"):
-        bank.add_constraint("not callable")
+        bank.add_constraint(42)
+    with pytest.raises(ValueError, match="not allowed"):
+        bank.add_constraint("a[0] > 1")
 
 
 def test_get_constraints():
@@ -184,10 +186,12 @@ def test_array_to_instance_without_array_mode():
         },
         array_mode=False,
     )
-    theta = np.array([1.5, 4.0])
-    instance = bank.array_to_instance(theta)
+    # Arrays hold sampled values only, whatever array_mode is (0.2.0).
+    instance = bank.array_to_instance(np.array([1.5]))
     assert instance["a"] == pytest.approx(1.5)
-    assert instance["b"] == pytest.approx(4.0)
+    assert instance["b"] == pytest.approx(3.0)
+    with pytest.raises(ValueError, match="does not match"):
+        bank.array_to_instance(np.array([1.5, 4.0]))
 
 
 def test_array_to_instance_invalid_length():

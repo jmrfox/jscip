@@ -1,9 +1,15 @@
 """Parameter classes for jscip.
 
-This module defines the core parameter types used in jscip:
-- IndependentScalarParameter: Real-valued parameters with optional sampling
-- DerivedScalarParameter: Computed parameters that depend on other parameters
-- IndependentVectorParameter: Vector-valued parameters with optional sampling
+* :class:`IndependentScalarParameter`: one int, float or bool value, either
+  fixed or sampled from a prior (uniform over ``range`` by default, or any
+  ``distribution=``), on a linear or log10 ``scale``.
+* :class:`IndependentVectorParameter`: a 1D array value, fixed or sampled
+  (element-wise uniform or multivariate normal).
+* :class:`DerivedScalarParameter` / :class:`DerivedVectorParameter`: values
+  computed from other parameters by a callable or a safe expression string.
+
+``IndependentParameter(value, ...)`` and ``DerivedParameter(function, ...)``
+are shorthands that build the scalar or vector class from their arguments.
 """
 
 from __future__ import annotations
@@ -15,484 +21,646 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 from scipy import stats
 
+from .distributions import (
+    ScalarPrior,
+    check_kind_matches_type,
+    config_from_frozen,
+    frozen_from_config,
+)
+from .expressions import Expression
+
 if TYPE_CHECKING:
     from .parameter_set import ParameterSet
 
 logger = logging.getLogger(__name__)
 
+ParamType = Literal["int", "float", "bool"]
+Scale = Literal["linear", "log"]
+_PARAM_TYPES = ("int", "float", "bool")
+
+
+def _check_param_type(param_type: Any) -> None:
+    if param_type is not None and param_type not in _PARAM_TYPES:
+        raise ValueError("param_type must be 'int', 'float', 'bool', or None")
+
+
+def _check_scale(scale: Any) -> None:
+    if scale not in ("linear", "log"):
+        raise ValueError("scale must be 'linear' or 'log'.")
+
+
+def _is_number(x: Any) -> bool:
+    return isinstance(x, (int, float, np.integer, np.floating, np.bool_))
+
+
+def cast_array(values: Any, param_type: ParamType | None) -> np.ndarray:
+    """Cast an array of draws to the dtype of ``param_type``."""
+    arr = np.asarray(values)
+    if param_type == "int":
+        if arr.dtype.kind == "f":
+            arr = np.round(arr)
+        return arr.astype(np.int64)
+    if param_type == "bool":
+        return arr.astype(bool)
+    if param_type == "float":
+        return arr.astype(float)
+    return arr
+
 
 class IndependentParameter:
     """Base class for independent parameters (scalar or vector).
 
-    Independent parameters can be sampled from distributions or held fixed.
-    They are the primary inputs to a parameter space.
+    Calling ``IndependentParameter(value, ...)`` directly is a shorthand: it
+    returns an :class:`IndependentVectorParameter` when ``value`` is a list,
+    tuple or 1D array, and an :class:`IndependentScalarParameter` otherwise.
+    Both are instances of ``IndependentParameter``.
 
     Attributes:
         is_sampled: Whether this parameter will be sampled from a distribution.
-        param_type: Optional explicit type override ('int', 'float', 'bool').
+        param_type: Value type: ``'int'``, ``'float'`` or ``'bool'``.
     """
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> Any:
+        if cls is IndependentParameter:
+            value = args[0] if args else kwargs.get("value")
+            target: type = (
+                IndependentVectorParameter
+                if isinstance(value, (list, tuple, np.ndarray)) and np.ndim(value) == 1
+                else IndependentScalarParameter
+            )
+            return object.__new__(target)
+        return object.__new__(cls)
 
     def __init__(
         self,
         is_sampled: bool = False,
-        param_type: Literal["int", "float", "bool"] | None = None,
+        param_type: ParamType | None = None,
     ):
-        self._is_sampled = is_sampled
-        if param_type is not None and param_type not in ["int", "float", "bool"]:
-            raise ValueError("param_type must be 'int', 'float', 'bool', or None")
+        self._is_sampled = bool(is_sampled)
+        _check_param_type(param_type)
         self._param_type = param_type
 
     @property
     def is_sampled(self) -> bool:
-        """Get whether this parameter is sampled."""
+        """Whether this parameter is sampled (read-only)."""
         return self._is_sampled
 
     @property
-    def param_type(self) -> Literal["int", "float", "bool"] | None:
-        """Get the explicit type override for this parameter."""
+    def param_type(self) -> ParamType | None:
+        """The value type of this parameter."""
         return self._param_type
 
     @param_type.setter
-    def param_type(self, param_type: Literal["int", "float", "bool"] | None) -> None:
-        """Set the explicit type override for this parameter."""
-        if param_type is not None and param_type not in ["int", "float", "bool"]:
-            raise ValueError("param_type must be 'int', 'float', 'bool', or None")
+    def param_type(self, param_type: ParamType | None) -> None:
+        _check_param_type(param_type)
         self._param_type = param_type
 
-    def _detect_type_from_value(self, value: Any) -> Literal["int", "float", "bool"]:
-        """Detect type from a value.
-
-        Args:
-            value: The value to detect type from.
-
-        Returns:
-            Detected type as 'int', 'float', or 'bool'.
-        """
-        if isinstance(value, bool):
+    def _detect_type_from_value(self, value: Any) -> ParamType:
+        """Detect ``'int'``, ``'float'`` or ``'bool'`` from a value."""
+        if isinstance(value, (bool, np.bool_)):
             return "bool"
-        elif isinstance(value, int) and not isinstance(value, bool):
+        if isinstance(value, (int, np.integer)):
             return "int"
-        elif isinstance(value, float):
+        if isinstance(value, (float, np.floating)):
             return "float"
-        elif isinstance(value, np.ndarray):
-            # For numpy arrays, detect from the first element
+        if isinstance(value, np.ndarray):
             if value.size == 0:
                 raise ValueError("Cannot detect type from empty array")
-            first_element = value.flat[0]
-            return self._detect_type_from_value(first_element)
-        elif isinstance(value, (list, tuple)):
-            # For sequences, detect from the first element
+            return self._detect_type_from_value(value.flat[0])
+        if isinstance(value, (list, tuple)):
             if len(value) == 0:
                 raise ValueError("Cannot detect type from empty sequence")
             return self._detect_type_from_value(value[0])
-        else:
-            # Try to convert to int first, then float
+        try:
+            int(value)
+            return "int"
+        except (ValueError, TypeError):
             try:
-                int(value)
-                return "int"
+                float(value)
+                return "float"
             except (ValueError, TypeError):
-                try:
-                    float(value)
-                    return "float"
-                except (ValueError, TypeError):
-                    raise ValueError(f"Cannot detect type from value: {value}")
+                raise ValueError(f"Cannot detect type from value: {value}") from None
 
     def _apply_type_constraint(self, value: Any) -> Any:
-        """Apply type constraint to a value.
-
-        Args:
-            value: The value to apply type constraint to.
-
-        Returns:
-            Value converted to the appropriate type.
-        """
+        """Convert a single value to this parameter's type."""
         target_type = self._param_type or self._detect_type_from_value(value)
-
         if target_type == "int":
             return int(value)
-        elif target_type == "float":
+        if target_type == "float":
             return float(value)
-        elif target_type == "bool":
-            return bool(value)
-        else:
-            raise ValueError(f"Unknown target type: {target_type}")
+        return bool(value)
 
-    def sample(self, size: int | None = None) -> float | np.ndarray:
-        """Sample from the parameter's distribution.
-
-        Must be implemented by subclasses.
-        """
+    def sample(
+        self, size: int | None = None, rng: np.random.Generator | None = None
+    ) -> Any:
+        """Draw values. Implemented by subclasses."""
         raise NotImplementedError("Subclasses must implement sample()")
 
     def copy(self) -> IndependentParameter:
-        """Return a copy of this parameter.
-
-        Must be implemented by subclasses.
-        """
+        """Return a copy. Implemented by subclasses."""
         raise NotImplementedError("Subclasses must implement copy()")
 
 
 class DerivedParameter:
     """Base class for derived parameters (scalar or vector).
 
-    Derived parameters are computed from other parameters via a function.
-    They are never sampled directly.
+    Derived parameters are computed from other parameters. They are never
+    sampled. ``DerivedParameter(function)`` is a shorthand for
+    :class:`DerivedScalarParameter`; pass ``output_shape=`` to get a
+    :class:`DerivedVectorParameter`.
 
     Attributes:
-        function: Callable that computes the derived value from a ParameterSet.
-        is_sampled: Always False for derived parameters.
+        function: Callable taking a ``ParameterSet`` (or, when
+            ``vectorized``, a ``DataFrame`` of a whole batch).
+        expression: The expression string if the parameter was defined by
+            one, else ``None``. Only expression-defined parameters can be
+            serialized.
+        vectorized: Whether ``function`` works on a whole batch at once.
     """
 
-    def __init__(self, function: Callable[[ParameterSet], Any]) -> None:
-        if not callable(function):
-            raise ValueError("Function must be callable.")
-        self.function = function
+    def __new__(cls, *args: Any, **kwargs: Any) -> Any:
+        if cls is DerivedParameter:
+            target = (
+                DerivedVectorParameter
+                if "output_shape" in kwargs or len(args) >= 2
+                else DerivedScalarParameter
+            )
+            return object.__new__(target)
+        return object.__new__(cls)
+
+    def __init__(
+        self,
+        function: Callable[[Any], Any] | str,
+        vectorized: bool = False,
+    ) -> None:
+        if isinstance(function, (str, Expression)):
+            try:
+                expr = (
+                    function
+                    if isinstance(function, Expression)
+                    else Expression(function)
+                )
+            except ValueError as e:
+                raise ValueError(
+                    f"Function must be callable or a valid expression string: {e}"
+                ) from e
+            self.expression: str | None = expr.source
+            self.function: Callable[[Any], Any] = expr
+            self.vectorized = True
+        else:
+            if not callable(function):
+                raise ValueError("Function must be callable.")
+            self.expression = None
+            self.function = function
+            self.vectorized = bool(vectorized)
         self._is_sampled = False
 
     @property
     def is_sampled(self) -> bool:
-        """Get whether this parameter is sampled (always False)."""
+        """Always ``False`` for derived parameters."""
         return self._is_sampled
 
-    def compute(self, parameters: ParameterSet) -> Any:
-        """Compute the derived value for a given parameter set.
+    @property
+    def _label(self) -> str:
+        if self.expression is not None:
+            return repr(self.expression)
+        return getattr(self.function, "__name__", repr(self.function))
 
-        Must be implemented by subclasses.
-        """
+    def compute(self, parameters: ParameterSet) -> Any:
+        """Compute the value for one parameter set. Implemented by subclasses."""
         raise NotImplementedError("Subclasses must implement compute()")
 
     def copy(self) -> DerivedParameter:
-        """Return a copy of this parameter.
-
-        Must be implemented by subclasses.
-        """
+        """Return a copy. Implemented by subclasses."""
         raise NotImplementedError("Subclasses must implement copy()")
 
 
 class IndependentScalarParameter(IndependentParameter):
-    """A real-valued parameter with optional uniform sampling over a range.
+    """A scalar parameter, fixed or sampled from a prior.
 
-    This class represents a scalar numeric parameter. When `is_sampled=True`, a
-    uniform distribution over `range=(low, high)` is constructed to draw
-    samples; otherwise the parameter is treated as fixed at `value`.
-
-    Attributes:
-        value: Current scalar value of the parameter.
-        is_sampled: Whether this parameter will be sampled from a distribution.
-        range: Optional inclusive bounds `(low, high)` for the parameter.
-        grid_points: Number of grid points, explicit point list, or None for
-            hypergrid generation.
-        grid_scale: Spacing scale for hypergrid generation ('linear' or 'log').
+    Args:
+        value: Default value. Its type (int, float or bool) sets
+            ``param_type`` unless ``param_type`` is given.
+        is_sampled: Whether to sample this parameter.
+        range: Optional inclusive bounds ``(low, high)``. Without a
+            ``distribution`` a sampled parameter needs a range and is drawn
+            uniformly over it (log-uniformly when ``scale="log"``, uniformly
+            over the integers for int parameters). With a ``distribution``
+            the distribution is truncated to the range.
+        distribution: Optional prior: a config dict such as
+            ``{"kind": "normal", "loc": 0, "scale": 1}`` or a frozen
+            ``scipy.stats`` distribution. See :mod:`jscip.distributions` for
+            the supported kinds. Bool parameters default to a fair coin.
+        scale: ``"linear"`` (default) or ``"log"``. A log-scale parameter
+            must be positive. Its default prior is log-uniform, its grid
+            points are log-spaced and :meth:`ParameterBank.to_unit` maps it
+            through ``log10``.
+        grid_points: Number of grid points, an explicit list of points, or
+            ``None``. Used by :meth:`ParameterBank.compute_hypergrid` and
+            ``design(method="grid")``.
+        grid_scale: Grid spacing, ``"linear"`` or ``"log"``. Defaults to
+            ``scale``.
+        param_type: Optional explicit type, ``'int'``, ``'float'`` or
+            ``'bool'``.
 
     Raises:
-        ValueError: If types are invalid, if the range is malformed, or if the
-            value falls outside the provided range.
+        ValueError: If types are invalid, the range is malformed, the value
+            lies outside the range, or the distribution does not fit the
+            parameter type.
     """
 
     def __init__(
         self,
         value: Any,
         is_sampled: bool = False,
-        range: tuple[float, float] | None = None,
+        range: Sequence[float] | None = None,
+        distribution: dict[str, Any] | Any | None = None,
+        scale: Scale = "linear",
         grid_points: int | Sequence[float] | None = None,
-        grid_scale: Literal["linear", "log"] = "linear",
-        param_type: Literal["int", "float", "bool"] | None = None,
+        grid_scale: Scale | None = None,
+        param_type: ParamType | None = None,
     ):
         super().__init__(is_sampled=is_sampled, param_type=param_type)
-
-        # Apply type constraint to the initial value
-        if param_type is not None:
-            value = self._apply_type_constraint(value)
-        else:
-            # Auto-detect and set type from value
-            detected_type = self._detect_type_from_value(value)
-            self._param_type = detected_type
-            value = self._apply_type_constraint(value)
-
-        self._validate_value_and_range(value, range)
+        if self._param_type is None:
+            self._param_type = self._detect_type_from_value(value)
+        value = self._apply_type_constraint(value)
+        range_ = self._normalize_range(range)
+        self._validate_value_and_range(value, range_)
+        _check_scale(scale)
         self._value = value
-        self._range = range
-
-        # Validate and store grid configuration
-        self._validate_grid_config(grid_points, grid_scale)
+        self._range = range_
+        self._scale: Scale = scale
+        self._distribution = distribution
+        self._check_scale_fits()
+        self._grid_scale: Scale | None = grid_scale
+        self._prior = self._build_prior()
+        self._validate_grid_config(grid_points, self.grid_scale)
         self._grid_points = grid_points
-        self._grid_scale = grid_scale
 
-        if is_sampled and (range is None or len(range) != 2):
-            raise ValueError(
-                "If is_sampled is True, range must be a tuple of two numeric values."
-            )
-
-        if is_sampled and range is not None:
-            assert self.range is not None  # Type guard for mypy
-            self._distribution = stats.uniform(
-                loc=self.range[0], scale=self.range[1] - self.range[0]
-            )
-        else:
-            self._distribution = None
-        logger.debug(
-            "Initialized IndependentScalarParameter with value %s, range %s, is_sampled %s",
-            value,
-            range,
-            is_sampled,
-        )
+    # ----------------------------------------------------------- properties
 
     @property
     def value(self) -> Any:
-        """Get the value of the parameter."""
+        """Default (fixed) value of the parameter."""
         return self._value
 
     @value.setter
     def value(self, value: Any) -> None:
-        # Apply type constraint
         value = self._apply_type_constraint(value)
-        self._validate_value_and_range(value, self.range)
+        self._validate_value_and_range(value, self._range)
         self._value = value
-        logger.debug("Set value of IndependentScalarParameter to %s", value)
 
     @property
     def range(self) -> tuple[float, float] | None:
-        """Get the range of the parameter."""
+        """Inclusive bounds ``(low, high)`` or ``None``."""
         return self._range
 
     @range.setter
-    def range(self, range: tuple[float, float] | None) -> None:
-        self._validate_value_and_range(self.value, range)
-        self._range = range
-        logger.debug("Set range of IndependentScalarParameter to %s", range)
+    def range(self, range: Sequence[float] | None) -> None:
+        range_ = self._normalize_range(range)
+        self._validate_value_and_range(self._value, range_)
+        old = self._range
+        self._range = range_
+        try:
+            self._check_scale_fits()
+            self._prior = self._build_prior()
+        except ValueError:
+            self._range = old
+            raise
+
+    @property
+    def distribution(self) -> dict[str, Any] | Any | None:
+        """The ``distribution`` argument (config dict, frozen dist or None)."""
+        return self._distribution
+
+    @property
+    def scale(self) -> Scale:
+        """``"linear"`` or ``"log"``."""
+        return self._scale
+
+    @property
+    def prior(self) -> ScalarPrior | None:
+        """The prior used for sampling, or ``None`` if not sampled."""
+        return self._prior
 
     @property
     def grid_points(self) -> int | Sequence[float] | None:
-        """Get the grid points configuration."""
+        """Grid configuration for hypergrids."""
         return self._grid_points
 
     @grid_points.setter
     def grid_points(self, grid_points: int | Sequence[float] | None) -> None:
-        self._validate_grid_config(grid_points, self._grid_scale)
+        self._validate_grid_config(grid_points, self.grid_scale)
         self._grid_points = grid_points
-        logger.debug("Set grid_points of IndependentScalarParameter to %s", grid_points)
 
     @property
-    def grid_scale(self) -> Literal["linear", "log"]:
-        """Get the grid scale configuration."""
-        return self._grid_scale
+    def grid_scale(self) -> Scale:
+        """Grid spacing; defaults to ``scale``."""
+        return self._grid_scale or self._scale
 
     @grid_scale.setter
-    def grid_scale(self, grid_scale: Literal["linear", "log"]) -> None:
+    def grid_scale(self, grid_scale: Scale) -> None:
         self._validate_grid_config(self._grid_points, grid_scale)
         self._grid_scale = grid_scale
-        logger.debug("Set grid_scale of IndependentScalarParameter to %s", grid_scale)
+
+    @property
+    def bounds(self) -> tuple[float, float]:
+        """Lowest and highest value this parameter can take.
+
+        For a sampled parameter this is the prior's support (its range, or
+        the distribution's support, which may be infinite). For a fixed
+        parameter it is the range, or ``(value, value)``.
+        """
+        if self._prior is not None:
+            return self._prior.support
+        if self._range is not None:
+            return self._range
+        return (float(self._value), float(self._value))
 
     def __repr__(self) -> str:
+        extra = ""
+        if self._distribution is not None:
+            extra += f", distribution={self._distribution}"
+        if self._scale != "linear":
+            extra += f", scale={self._scale!r}"
         return (
             f"IndependentScalarParameter(value={self.value}, range={self.range}, "
-            f"is_sampled={self.is_sampled})"
+            f"is_sampled={self.is_sampled}{extra})"
         )
 
-    def __str__(self) -> str:
-        return self.__repr__()
+    __str__ = __repr__
+
+    # ----------------------------------------------------------- validation
+
+    @staticmethod
+    def _normalize_range(range: Any) -> tuple[float, float] | None:
+        if range is None:
+            return None
+        if not isinstance(range, (tuple, list)) or len(range) != 2:
+            raise ValueError("Range must be a tuple of two elements.")
+        if not all(_is_number(x) for x in range):
+            raise ValueError("Range must contain only numeric values.")
+        low, high = range
+        if low > high:
+            raise ValueError(f"Range low must be <= high, got {tuple(range)}.")
+        return (low, high)
 
     def _validate_value_and_range(
-        self, value: float, range: tuple[float, float] | None
+        self, value: Any, range: tuple[float, float] | None
     ) -> None:
-        """Validate value and range consistency.
-
-        Args:
-            value: Candidate scalar value.
-            range: Either `None` or a tuple `(low, high)` with numeric bounds.
-
-        Raises:
-            ValueError: If `value` is non-numeric, `range` is malformed, or
-                `value` is not within the specified range.
-        """
-        if not isinstance(value, (int, float)):
+        if not _is_number(value):
             raise ValueError("Value must be a number.")
-        if range is not None:
-            if not isinstance(range, tuple) or len(range) != 2:
-                raise ValueError("Range must be a tuple of two elements.")
-            if not all(isinstance(x, (int, float)) for x in range):
-                raise ValueError("Range must contain only numeric values.")
-            if not (range[0] <= value <= range[1]):
-                raise ValueError(f"Value {value} is not within the range {range}.")
-        logger.debug(
-            "Validated value and range of IndependentScalarParameter: value %s, range %s",
-            value,
-            range,
-        )
+        if range is not None and not (range[0] <= value <= range[1]):
+            raise ValueError(f"Value {value} is not within the range {range}.")
+
+    def _check_scale_fits(self) -> None:
+        if self._scale != "log":
+            return
+        if self._param_type != "float":
+            raise ValueError("scale='log' needs a float parameter.")
+        if self._value <= 0 or (self._range is not None and self._range[0] <= 0):
+            raise ValueError("scale='log' needs a positive value and range.")
 
     def _validate_grid_config(
         self,
         grid_points: int | Sequence[float] | None,
-        grid_scale: Literal["linear", "log"],
+        grid_scale: Any,
     ) -> None:
-        """Validate grid configuration parameters.
-
-        Args:
-            grid_points: Number of points, explicit point list, or None.
-            grid_scale: Spacing scale ('linear' or 'log').
-
-        Raises:
-            ValueError: If grid configuration is invalid.
-        """
         if grid_points is not None:
+            if isinstance(grid_points, bool) or not isinstance(
+                grid_points, (int, Sequence)
+            ):
+                raise ValueError("grid_points must be int, Sequence[float], or None.")
             if isinstance(grid_points, int):
                 if grid_points <= 0:
                     raise ValueError(
                         "grid_points must be positive when specified as int."
                     )
-            elif isinstance(grid_points, Sequence):
+            else:
                 if len(grid_points) == 0:
                     raise ValueError("grid_points sequence cannot be empty.")
-                if not all(isinstance(x, (int, float)) for x in grid_points):
+                if not all(_is_number(x) for x in grid_points):
                     raise ValueError(
                         "grid_points sequence must contain only numeric values."
                     )
-            else:
-                raise ValueError("grid_points must be int, Sequence[float], or None.")
-
-        if grid_scale not in ["linear", "log"]:
+        if grid_scale not in ("linear", "log"):
             raise ValueError("grid_scale must be 'linear' or 'log'.")
-
-        # Validate logarithmic scale requirements
         if grid_scale == "log" and grid_points is not None:
-            if isinstance(grid_points, int) and self.range is not None:
-                if self.range[0] <= 0 or self.range[1] <= 0:
+            if isinstance(grid_points, int) and self._range is not None:
+                if self._range[0] <= 0 or self._range[1] <= 0:
                     raise ValueError(
                         "Range must be positive for logarithmic grid scaling."
                     )
-            elif isinstance(grid_points, Sequence):
+            elif not isinstance(grid_points, int):
                 if any(x <= 0 for x in grid_points):
                     raise ValueError(
                         "Grid points must be positive for logarithmic scaling."
                     )
+        if (
+            isinstance(grid_points, int)
+            and self._range is None
+            and self._is_sampled
+            and self._distribution is None
+        ):
+            raise ValueError("grid_points as int needs a range.")
 
-    def sample(self, size: int | None = None) -> float | np.ndarray:
-        """Sample from the parameter's distribution.
+    def _build_prior(self) -> ScalarPrior | None:
+        if not self._is_sampled:
+            return None
+        dist = self._distribution
+        ptype = self._param_type
+        assert ptype is not None
+        if dist is None:
+            if ptype == "bool":
+                return ScalarPrior(stats.bernoulli(0.5), self._range)
+            if self._range is None:
+                raise ValueError(
+                    "If is_sampled is True, range must be a tuple of two "
+                    "numeric values (or give a distribution)."
+                )
+            if ptype == "int":
+                dist = {"kind": "randint"}
+            elif self._scale == "log":
+                dist = {"kind": "loguniform"}
+            else:
+                dist = {"kind": "uniform"}
+            return ScalarPrior(frozen_from_config(dist, self._range), self._range)
+        if isinstance(dist, dict):
+            kind = dist.get("kind")
+            if kind != "scipy":
+                check_kind_matches_type(str(kind), ptype)
+            frozen = frozen_from_config(dist, self._range)
+        elif hasattr(dist, "rvs") and hasattr(dist, "ppf"):
+            frozen = dist
+        else:
+            raise ValueError(
+                "distribution must be a config dict or a frozen scipy.stats "
+                "distribution."
+            )
+        discrete = isinstance(getattr(frozen, "dist", None), stats.rv_discrete)
+        if ptype == "float" and discrete:
+            raise ValueError("A discrete distribution needs an int or bool parameter.")
+        if ptype in ("int", "bool") and not discrete:
+            raise ValueError(
+                f"A continuous distribution cannot produce {ptype} values."
+            )
+        return ScalarPrior(frozen, self._range)
 
-        If `is_sampled` is True, draws from a uniform distribution over
-        `range`. Otherwise, returns the fixed `value`.
+    # ----------------------------------------------------------- behaviour
+
+    def sample(
+        self, size: int | None = None, rng: np.random.Generator | None = None
+    ) -> Any:
+        """Draw values from the prior, or return the fixed value.
 
         Args:
-            size: Optional number of samples. If omitted, returns a scalar.
+            size: Number of draws. ``None`` returns one value.
+            rng: NumPy random generator. A fresh one is used if omitted.
 
         Returns:
-            float | numpy.ndarray: A single value if `size is None`,
-                otherwise a NumPy array of samples.
+            One value of the parameter's type if ``size`` is ``None``,
+            otherwise an array of length ``size``.
         """
-        if self.is_sampled:
-            result = self._distribution.rvs(size=size)
+        n = 1 if size is None else int(size)
+        if self._prior is None:
+            draws = np.full(n, self._value)
         else:
-            result = self.value
-
-        # Apply type constraint to sampled values
+            draws = self._prior.sample(n, np.random.default_rng(rng))
+        draws = cast_array(draws, self._param_type)
         if size is None:
-            result = self._apply_type_constraint(result)
-        else:
-            # For arrays, apply type constraint element-wise
-            result = np.array([self._apply_type_constraint(x) for x in result])
+            return draws[0].item()
+        return draws
 
-        logger.debug("Sampled value from IndependentScalarParameter: %s", result)
-        return result
+    def log_prob(self, x: Any) -> np.ndarray:
+        """Log prior density (or mass) at ``x``; ``-inf`` outside the support.
+
+        A fixed parameter has no prior and always returns 0.
+        """
+        x = np.asarray(x, dtype=float)
+        if self._prior is None:
+            return np.zeros_like(x, dtype=float)
+        return self._prior.log_prob(x)
+
+    def ppf(self, u: Any) -> np.ndarray:
+        """Map ``u`` in [0, 1] through the prior's inverse CDF."""
+        if self._prior is None:
+            return np.full(np.shape(u), float(self._value))
+        return self._prior.ppf(u)
+
+    def to_config(self) -> dict[str, Any]:
+        """Describe this parameter as a JSON-compatible dict."""
+        dist = self._distribution
+        if dist is not None and not isinstance(dist, dict):
+            dist = config_from_frozen(dist)
+        return {
+            "type": "scalar",
+            "value": self._value,
+            "is_sampled": self._is_sampled,
+            "range": None if self._range is None else list(self._range),
+            "distribution": dist,
+            "scale": self._scale,
+            "grid_points": (
+                list(self._grid_points)
+                if isinstance(self._grid_points, Sequence)
+                else self._grid_points
+            ),
+            "grid_scale": self._grid_scale,
+            "param_type": self._param_type,
+        }
 
     def copy(self) -> IndependentScalarParameter:
-        """Return a shallow copy preserving configuration.
-
-        Returns:
-            IndependentScalarParameter: A new parameter with the same value, range,
-            sampling flag, and grid configuration.
-        """
-        result = IndependentScalarParameter(
-            value=self.value,
-            is_sampled=self.is_sampled,
-            range=self.range,
-            grid_points=self.grid_points,
-            grid_scale=self.grid_scale,
-            param_type=self.param_type,
+        """Return a copy with the same configuration."""
+        return IndependentScalarParameter(
+            value=self._value,
+            is_sampled=self._is_sampled,
+            range=self._range,
+            distribution=self._distribution,
+            scale=self._scale,
+            grid_points=self._grid_points,
+            grid_scale=self._grid_scale,
+            param_type=self._param_type,
         )
-        logger.debug("Copied IndependentScalarParameter: %s", result)
-        return result
 
 
 class DerivedScalarParameter(DerivedParameter):
-    """A read-only parameter computed from other parameters.
+    """A scalar computed from other parameters.
 
-    A ``DerivedScalarParameter`` wraps a function that maps a ``ParameterSet`` to a
-    scalar value. It is not sampled directly and is recomputed whenever an
-    instance is formed or updated.
+    Args:
+        function: A callable ``f(ps: ParameterSet) -> value``, or a safe
+            expression string such as ``"a * b"`` (see
+            :mod:`jscip.expressions`). A derived parameter may use other
+            derived parameters in any declaration order.
+        param_type: Optional type to cast the result to.
+        vectorized: Set to ``True`` if ``function`` accepts a whole batch as
+            a ``DataFrame`` and returns one value per row. Expressions are
+            always vectorized.
     """
 
     def __init__(
         self,
-        function: Callable[[ParameterSet], Any],
-        param_type: Literal["int", "float", "bool"] | None = None,
+        function: Callable[[Any], Any] | str,
+        param_type: ParamType | None = None,
+        vectorized: bool = False,
     ) -> None:
-        super().__init__(function)
+        super().__init__(function, vectorized=vectorized)
+        _check_param_type(param_type)
         self._param_type = param_type
-        logger.debug(
-            "Initialized DerivedScalarParameter with function %s, " "param_type %s",
-            self.function,
-            param_type,
-        )
 
     @property
-    def param_type(self) -> Literal["int", "float", "bool"] | None:
-        """Get the explicit type override for this derived parameter."""
+    def param_type(self) -> ParamType | None:
+        """Type the result is cast to, if any."""
         return self._param_type
 
     def __repr__(self) -> str:
-        return f"DerivedScalarParameter(function={self.function.__name__})"
+        return f"DerivedScalarParameter(function={self._label})"
 
     def compute(self, parameters: ParameterSet) -> Any:
-        """Compute the derived scalar value for a given parameter set.
-
-        Args:
-            parameters: A ParameterSet containing the independent parameters.
-
-        Returns:
-            float: The computed scalar value.
-        """
+        """Compute the value for one parameter set."""
         from .parameter_set import ParameterSet
 
         if not isinstance(parameters, ParameterSet):
             raise ValueError("Parameters must be an instance of ParameterSet.")
         result = self.function(parameters)
-
-        # Apply type constraint if param_type is specified
-        if self._param_type is not None:
-            if self._param_type == "int":
-                result = int(result)
-            elif self._param_type == "float":
-                result = float(result)
-            elif self._param_type == "bool":
-                result = bool(result)
-
-        logger.debug("Computed value of DerivedScalarParameter: %s", result)
+        if isinstance(result, np.ndarray) and result.ndim == 0:
+            result = result.item()
+        if isinstance(result, np.generic):
+            result = result.item()
+        if self._param_type == "int":
+            result = int(result)
+        elif self._param_type == "float":
+            result = float(result)
+        elif self._param_type == "bool":
+            result = bool(result)
         return result
+
+    def to_config(self) -> dict[str, Any]:
+        """Describe this parameter as a JSON-compatible dict."""
+        if self.expression is None:
+            raise ValueError(
+                "A derived parameter defined by a Python callable cannot be "
+                "serialized; define it with an expression string instead."
+            )
+        return {
+            "type": "derived",
+            "expression": self.expression,
+            "param_type": self._param_type,
+        }
 
     def copy(self) -> DerivedScalarParameter:
-        """Return a shallow copy preserving the underlying function.
-
-        Returns:
-            DerivedScalarParameter: A new wrapper around the same function.
-        """
-        result = DerivedScalarParameter(
-            function=self.function, param_type=self.param_type
+        """Return a copy wrapping the same function."""
+        return DerivedScalarParameter(
+            self.expression if self.expression is not None else self.function,
+            param_type=self._param_type,
+            vectorized=self.vectorized,
         )
-        logger.debug("Copied DerivedScalarParameter: %s", result)
-        return result
 
 
 class DerivedVectorParameter(DerivedParameter):
-    """A read-only vector parameter computed from other parameters.
+    """A 1D array computed from other parameters.
 
-    A ``DerivedVectorParameter`` wraps a function that maps a ``ParameterSet`` to a
-    vector value. It is not sampled directly and is recomputed whenever an
-    instance is formed or updated.
-
-    Attributes:
-        function: Callable that computes the derived vector from a ParameterSet.
-        output_shape: Expected shape of the output vector (e.g., (3,) for 3D vector).
-        is_sampled: Always False for derived parameters.
+    Args:
+        function: Callable ``f(ps: ParameterSet) -> numpy.ndarray``.
+        output_shape: Expected shape of the result, e.g. ``(3,)``.
     """
 
     def __init__(
@@ -500,112 +668,81 @@ class DerivedVectorParameter(DerivedParameter):
         function: Callable[[ParameterSet], np.ndarray],
         output_shape: tuple[int, ...],
     ) -> None:
-        """Initialize a DerivedVectorParameter.
-
-        Args:
-            function: Callable that takes a ParameterSet and returns a numpy array.
-            output_shape: Expected shape of the output (e.g., (3,) for 3D vector).
-
-        Raises:
-            ValueError: If function is not callable or output_shape is invalid.
-        """
+        if isinstance(function, str):
+            raise ValueError(
+                "Function must be callable (DerivedVectorParameter does not "
+                "take expression strings)."
+            )
         super().__init__(function)
-
         if not isinstance(output_shape, tuple):
             raise ValueError("output_shape must be a tuple")
         if not all(isinstance(d, int) and d > 0 for d in output_shape):
             raise ValueError("output_shape must contain positive integers")
-
         self._output_shape = output_shape
-        logger.debug(
-            "Initialized DerivedVectorParameter with function %s, output_shape %s",
-            self.function,
-            output_shape,
-        )
 
     @property
     def output_shape(self) -> tuple[int, ...]:
-        """Get the expected output shape."""
+        """Expected output shape."""
         return self._output_shape
 
     @property
     def shape(self) -> tuple[int, ...]:
-        """Get the shape of the parameter (alias for output_shape)."""
+        """Alias for ``output_shape``."""
         return self._output_shape
 
     def __repr__(self) -> str:
         return (
-            f"DerivedVectorParameter(function={self.function.__name__}, "
+            f"DerivedVectorParameter(function={self._label}, "
             f"output_shape={self.output_shape})"
         )
 
     def compute(self, parameters: ParameterSet) -> np.ndarray:
-        """Compute the derived vector value for a given parameter set.
-
-        Args:
-            parameters: The ``ParameterSet`` providing inputs to the function.
-
-        Returns:
-            numpy.ndarray: The computed vector value.
-
-        Raises:
-            ValueError: If ``parameters`` is not a ``ParameterSet``, the
-                stored function is not callable, or the output shape doesn't
-                match the expected shape.
-        """
+        """Compute the vector for one parameter set."""
         from .parameter_set import ParameterSet
 
         if not isinstance(parameters, ParameterSet):
             raise ValueError("Parameters must be an instance of ParameterSet.")
-        if not callable(self.function):
-            raise ValueError("Function must be callable.")
-
         result = self.function(parameters)
-
-        # Validate output is a numpy array
         if not isinstance(result, np.ndarray):
             raise ValueError(f"Function must return a numpy array, got {type(result)}")
-
-        # Validate output shape
         if result.shape != self._output_shape:
             raise ValueError(
                 f"Function output shape {result.shape} does not match "
                 f"expected shape {self._output_shape}"
             )
-
-        logger.debug("Computed value of DerivedVectorParameter: %s", result)
         return result
+
+    def to_config(self) -> dict[str, Any]:
+        raise ValueError(
+            "DerivedVectorParameter wraps a Python callable and cannot be "
+            "serialized; re-attach it after loading."
+        )
 
     def copy(self) -> DerivedVectorParameter:
-        """Return a shallow copy preserving the underlying function.
-
-        Returns:
-            DerivedVectorParameter: A new wrapper around the same function.
-        """
-        result = DerivedVectorParameter(
-            function=self.function, output_shape=self._output_shape
-        )
-        logger.debug("Copied DerivedVectorParameter: %s", result)
-        return result
+        """Return a copy wrapping the same function."""
+        return DerivedVectorParameter(self.function, self._output_shape)
 
 
 class IndependentVectorParameter(IndependentParameter):
-    """A vector-valued parameter with optional multivariate sampling.
+    """A 1D array parameter, fixed or sampled.
 
-    This class represents an Nx1 vector parameter that can be sampled from
-    multivariate distributions. The parameter can be initialized with a list
-    or NumPy array and supports element-wise or uniform range specifications.
+    Args:
+        value: Default value, a list or 1D array of length N.
+        is_sampled: Whether to sample this parameter.
+        range: ``(low, high)`` as two scalars (same for every element) or
+            two length-N sequences. Required for ``"uniform"``.
+        distribution: ``"uniform"`` (independent per element; log-uniform
+            when ``scale="log"``) or ``"mvnormal"``.
+        cov: Covariance matrix (N x N) for ``"mvnormal"``. Defaults to the
+            identity.
+        mean: Mean for ``"mvnormal"``. Defaults to the middle of ``range``,
+            or to ``value`` without a range.
+        scale: ``"linear"`` or ``"log"`` (``"uniform"`` only).
+        param_type: Optional explicit element type.
 
-    Attributes:
-        value: Current vector value as a 1D NumPy array of length N.
-        shape: Tuple (N,) representing the dimensionality.
-        is_sampled: Whether this parameter will be sampled from a distribution.
-        range: Element-wise bounds as (low_array, high_array) or None.
-        distribution: Distribution type ('uniform' or 'mvnormal').
-
-    Raises:
-        ValueError: If types are invalid, shapes are inconsistent, or values
-            fall outside the provided ranges.
+    With ``"mvnormal"`` and a range, draws outside the range are rejected
+    and redrawn (the distribution is truncated to the box), and
+    ``log_prob`` is renormalized by the probability of the box.
     """
 
     def __init__(
@@ -619,246 +756,181 @@ class IndependentVectorParameter(IndependentParameter):
         ) = None,
         distribution: Literal["uniform", "mvnormal"] = "uniform",
         cov: np.ndarray | None = None,
-        param_type: Literal["int", "float", "bool"] | None = None,
+        mean: np.ndarray | list[float] | None = None,
+        scale: Scale = "linear",
+        param_type: ParamType | None = None,
     ):
-        """Initialize a IndependentVectorParameter.
-
-        Args:
-            value: Initial vector value as list or 1D array of length N.
-            is_sampled: Whether to sample this parameter.
-            range: Either:
-                - tuple of (low, high) arrays/lists of length N for element-wise bounds
-                - tuple of (low, high) floats to apply same range to all elements
-                - None for no range constraints
-            distribution: Distribution type - 'uniform' or 'mvnormal'.
-            cov: Covariance matrix for 'mvnormal' distribution (NxN array).
-                If None and distribution='mvnormal', uses identity matrix.
-
-        Raises:
-            ValueError: If value is not 1D, range shapes don't match, or
-                distribution parameters are invalid.
-        """
-        # Call base class constructor
         super().__init__(is_sampled=is_sampled, param_type=param_type)
-
-        # First validate and convert to numpy array to check shape
         temp_value = self._validate_and_convert_value(value)
-        self._shape = temp_value.shape
-
-        # Apply type constraints to vector elements
-        if param_type is not None:
-            # Apply type constraint to all elements
-            value = np.array([self._apply_type_constraint(x) for x in temp_value])
-        else:
-            # Auto-detect type from first element and apply to all
-            if temp_value.size > 0:
-                # For auto-detection, check the original input type
-                # before numpy conversion
-                if isinstance(value, (list, tuple)) and len(value) > 0:
-                    detected_type = self._detect_type_from_value(value[0])
-                else:
-                    detected_type = self._detect_type_from_value(temp_value.flat[0])
-                self._param_type = detected_type
-                value = np.array([self._apply_type_constraint(x) for x in temp_value])
-            else:
-                value = temp_value
-
-        # Convert value to numpy array with appropriate dtype
-        self._value = self._validate_and_convert_value(value)
-
-        # Validate and store range
+        self._shape: tuple[int] = (int(temp_value.shape[0]),)
+        if param_type is None and temp_value.size > 0:
+            first = value[0] if isinstance(value, (list, tuple)) else temp_value.flat[0]
+            self._param_type = self._detect_type_from_value(first)
+        if temp_value.size > 0:
+            temp_value = np.array([self._apply_type_constraint(x) for x in temp_value])
+        self._value = self._validate_and_convert_value(temp_value)
         self._range = self._validate_and_convert_range(range, self._shape[0])
-
-        # Validate distribution
         if distribution not in ("uniform", "mvnormal"):
             raise ValueError("distribution must be 'uniform' or 'mvnormal'")
-        self._distribution = distribution
-
-        # Validate is_sampled requirements
+        self._distribution: Literal["uniform", "mvnormal"] = distribution
+        _check_scale(scale)
+        self._scale: Scale = scale
         if is_sampled and self._shape[0] == 0:
             raise ValueError(
                 "Cannot sample from a zero-length IndependentVectorParameter."
             )
-        if is_sampled and range is None:
+        if is_sampled and range is None and distribution == "uniform":
             raise ValueError("If is_sampled is True, range must be provided.")
+        if scale == "log":
+            if distribution != "uniform" or self._param_type != "float":
+                raise ValueError("scale='log' needs a float 'uniform' vector.")
+            if np.any(self._value <= 0) or (
+                self._range is not None and np.any(self._range[0] <= 0)
+            ):
+                raise ValueError("scale='log' needs a positive value and range.")
 
-        # Set up distribution for sampling
-        self._dist = None
-        if is_sampled:
-            if distribution == "uniform":
-                # For uniform, we'll sample each element independently
-                self._dist = None  # Will use element-wise uniform sampling
-            elif distribution == "mvnormal":
-                # Set up multivariate normal distribution
-                if self._range is None:
-                    raise ValueError("range must be provided for mvnormal distribution")
-                # Use mean as midpoint of range
-                mean = (self._range[0] + self._range[1]) / 2.0
-
-                # Use provided covariance or identity
-                if cov is None:
-                    # Default: identity covariance (independent components)
-                    cov_matrix = np.eye(self._shape[0])
-                else:
-                    cov_matrix = np.asarray(cov)
-                    if cov_matrix.shape != (self._shape[0], self._shape[0]):
-                        raise ValueError(
-                            f"Covariance matrix must be {self._shape[0]}x{self._shape[0]}, "
-                            f"got {cov_matrix.shape}"
-                        )
-
-                self._dist = stats.multivariate_normal(mean=mean, cov=cov_matrix)
-                self._cov = cov_matrix
+        n = self._shape[0]
+        self._cov: np.ndarray | None = None
+        self._mean: np.ndarray | None = None
+        self._dist: Any = None
+        self._log_mass = 0.0
+        if distribution == "mvnormal":
+            if self._param_type != "float":
+                raise ValueError("'mvnormal' needs a float vector.")
+            cov_matrix = np.eye(n) if cov is None else np.asarray(cov, dtype=float)
+            if cov_matrix.shape != (n, n):
+                raise ValueError(
+                    f"Covariance matrix must be {n}x{n}, got {cov_matrix.shape}"
+                )
+            if mean is not None:
+                mean_arr = np.asarray(mean, dtype=float)
+                if mean_arr.shape != (n,):
+                    raise ValueError(f"mean must have shape ({n},)")
+            elif self._range is not None:
+                mean_arr = (self._range[0] + self._range[1]) / 2.0
             else:
-                raise ValueError(f"Unknown distribution: {distribution}")
-
-        logger.debug(
-            "Initialized IndependentVectorParameter with shape %s, is_sampled %s, distribution %s",
-            self._shape,
-            is_sampled,
-            distribution,
-        )
+                mean_arr = self._value.astype(float)
+            self._cov = cov_matrix
+            self._mean = mean_arr
+            if is_sampled:
+                self._dist = stats.multivariate_normal(mean=mean_arr, cov=cov_matrix)
+                if self._range is not None:
+                    mass = float(
+                        self._dist.cdf(
+                            self._range[1],
+                            lower_limit=self._range[0],
+                            rng=np.random.default_rng(0),
+                        )
+                    )
+                    if not mass > 0:
+                        raise ValueError("The mvnormal has no mass inside range.")
+                    self._log_mass = float(np.log(min(mass, 1.0)))
 
     def _validate_and_convert_value(self, value: list[Any] | np.ndarray) -> np.ndarray:
-        """Validate and convert value to 1D numpy array.
-
-        Args:
-            value: Input value as list or array.
-
-        Returns:
-            1D numpy array.
-
-        Raises:
-            ValueError: If value is not 1D or contains non-numeric values.
-        """
-        # Convert to numpy array with appropriate dtype based on param_type
-        if self._param_type == "int":
-            arr = np.asarray(value, dtype=int)
-        elif self._param_type == "float":
-            arr = np.asarray(value, dtype=float)
-        elif self._param_type == "bool":
-            arr = np.asarray(value, dtype=bool)
-        else:
-            # Don't force float when auto-detecting - let numpy infer
-            arr = np.asarray(value)
-
+        dtype = {"int": int, "float": float, "bool": bool}.get(self._param_type or "")
+        arr = np.asarray(value, dtype=dtype) if dtype else np.asarray(value)
         if arr.ndim != 1:
             raise ValueError(
-                f"IndependentVectorParameter value must be 1D (Nx1), got shape {arr.shape}"
+                "IndependentVectorParameter value must be 1D (Nx1), "
+                f"got shape {arr.shape}"
             )
-
         return arr
 
     def _validate_and_convert_range(
-        self,
-        range: (
-            tuple[list[float] | np.ndarray, list[float] | np.ndarray]
-            | tuple[float, float]
-            | None
-        ),
-        n: int,
+        self, range: Any, n: int
     ) -> tuple[np.ndarray, np.ndarray] | None:
-        """Validate and convert range specification.
-
-        Args:
-            range: Range specification (see __init__ docstring).
-            n: Length of the vector.
-
-        Returns:
-            Tuple of (low_array, high_array) or None.
-
-        Raises:
-            ValueError: If range specification is invalid.
-        """
         if range is None:
             return None
-
-        if not isinstance(range, tuple) or len(range) != 2:
+        if not isinstance(range, (tuple, list)) or len(range) != 2:
             raise ValueError("range must be a tuple of (low, high)")
-
         low, high = range
-
-        # Case 1: Single float tuple - apply to all elements
-        if isinstance(low, (int, float)) and isinstance(high, (int, float)):
+        if _is_number(low) and _is_number(high):
             low_arr = np.full(n, float(low))
             high_arr = np.full(n, float(high))
         else:
-            # Case 2: Array/list tuple - element-wise
             low_arr = np.asarray(low, dtype=float)
             high_arr = np.asarray(high, dtype=float)
-
             if low_arr.shape != (n,) or high_arr.shape != (n,):
                 raise ValueError(
                     f"range arrays must have shape ({n},), "
                     f"got low: {low_arr.shape}, high: {high_arr.shape}"
                 )
-
-        # Validate that low <= high for all elements
         if not np.all(low_arr <= high_arr):
             raise ValueError("All low values must be <= corresponding high values")
-
-        # Validate that current value is within range
         if not np.all((self._value >= low_arr) & (self._value <= high_arr)):
             raise ValueError(
                 f"Value {self._value} is not within range [{low_arr}, {high_arr}]"
             )
-
         return (low_arr, high_arr)
 
     @property
     def value(self) -> np.ndarray:
-        """Get the current value of the parameter."""
+        """Default (fixed) value."""
         return self._value
 
     @value.setter
     def value(self, value: list[Any] | np.ndarray) -> None:
-        """Set the value of the parameter.
-
-        Args:
-            value: New value as list or 1D array.
-
-        Raises:
-            ValueError: If value is invalid or outside range.
-        """
-        # Apply type constraints to vector elements
         if self._param_type is not None:
-            # Apply type constraint to all elements
-            if isinstance(value, list):
-                value = [self._apply_type_constraint(x) for x in value]
-            else:
-                value = np.array([self._apply_type_constraint(x) for x in value])
-
+            value = np.array([self._apply_type_constraint(x) for x in value])
         new_value = self._validate_and_convert_value(value)
-
         if new_value.shape != self._shape:
             raise ValueError(
-                f"New value shape {new_value.shape} does not match parameter shape {self._shape}"
+                f"New value shape {new_value.shape} does not match parameter "
+                f"shape {self._shape}"
             )
-
         if self._range is not None:
             low, high = self._range
             if not np.all((new_value >= low) & (new_value <= high)):
                 raise ValueError(
                     f"Value {new_value} is not within range [{low}, {high}]"
                 )
-
         self._value = new_value
-        logger.debug("Set value of IndependentVectorParameter to %s", new_value)
 
     @property
     def shape(self) -> tuple[int]:
-        """Get the shape of the parameter."""
+        """``(N,)``."""
         return self._shape
 
     @property
+    def size(self) -> int:
+        """Number of elements N."""
+        return self._shape[0]
+
+    @property
     def range(self) -> tuple[np.ndarray, np.ndarray] | None:
-        """Get the range of the parameter."""
+        """Element-wise bounds ``(low, high)`` or ``None``."""
         return self._range
 
     @property
     def distribution(self) -> str:
-        """Get the distribution type."""
+        """``"uniform"`` or ``"mvnormal"``."""
         return self._distribution
+
+    @property
+    def scale(self) -> Scale:
+        """``"linear"`` or ``"log"``."""
+        return self._scale
+
+    @property
+    def cov(self) -> np.ndarray | None:
+        """Covariance matrix for ``"mvnormal"``."""
+        return self._cov
+
+    @property
+    def mean(self) -> np.ndarray | None:
+        """Mean for ``"mvnormal"``."""
+        return self._mean
+
+    @property
+    def bounds(self) -> tuple[np.ndarray, np.ndarray]:
+        """Element-wise lowest and highest values (may be infinite)."""
+        if self._range is not None:
+            return self._range
+        if self._is_sampled:
+            n = self._shape[0]
+            return np.full(n, -np.inf), np.full(n, np.inf)
+        v = self._value.astype(float)
+        return v, v.copy()
 
     def __repr__(self) -> str:
         return (
@@ -866,99 +938,140 @@ class IndependentVectorParameter(IndependentParameter):
             f"is_sampled={self.is_sampled}, distribution={self.distribution})"
         )
 
-    def __str__(self) -> str:
-        return self.__repr__()
+    __str__ = __repr__
 
-    def sample(self, size: int | None = None) -> np.ndarray:
-        """Sample from the parameter's distribution.
-
-        If `is_sampled` is True, draws from the configured distribution.
-        Otherwise, returns the fixed `value`.
+    def sample(
+        self, size: int | None = None, rng: np.random.Generator | None = None
+    ) -> np.ndarray:
+        """Draw vectors, or return the fixed value.
 
         Args:
-            size: Optional number of samples. If omitted, returns a single
-                sample with shape matching the parameter shape.
-
-        Returns:
-            numpy.ndarray: If size is None, returns array of shape (N,).
-                If size is provided, returns array of shape (size, N).
+            size: Number of draws. ``None`` returns one vector of shape
+                ``(N,)``; otherwise the result has shape ``(size, N)``.
+            rng: NumPy random generator. A fresh one is used if omitted.
         """
-        if not self.is_sampled:
-            if size is None:
-                result = self.value.copy()
-            else:
-                result = np.tile(self.value, (size, 1))
-            logger.debug(
-                "Returned fixed value from IndependentVectorParameter: %s",
-                result,
-            )
-            return result
-
-        if self._distribution == "uniform":
-            # Sample each element independently from uniform distribution
-            assert self._range is not None  # Type guard for mypy
-            low, high = self._range
-            if size is None:
-                result = np.random.uniform(low, high)
-            else:
-                result = np.random.uniform(low, high, size=(size, len(low)))
-        elif self._distribution == "mvnormal":
-            # Sample from multivariate normal
-            assert self._dist is not None  # Type guard for mypy
-            assert self._range is not None  # Type guard for mypy
-            if size is None:
-                sample = self._dist.rvs()
-                # Clip to range
-                low, high = self._range
-                result = np.clip(sample, low, high)
-            else:
-                samples = self._dist.rvs(size=size)
-                # Clip to range
-                low, high = self._range
-                result = np.clip(samples, low, high)
+        n = 1 if size is None else int(size)
+        if not self._is_sampled:
+            out = np.tile(self._value, (n, 1))
         else:
-            raise ValueError(f"Unknown distribution: {self._distribution}")
+            gen = np.random.default_rng(rng)
+            out = self._draw(n, gen)
+            out = cast_array(out, self._param_type)
+        return out[0].copy() if size is None else out
 
-        # Apply type constraints to sampled values
-        if self._param_type is not None:
-            if size is None:
-                result = np.array([self._apply_type_constraint(x) for x in result])
-            else:
-                # Apply type constraints element-wise to each sample
-                result = np.array(
-                    [
-                        [self._apply_type_constraint(x) for x in sample]
-                        for sample in result
-                    ]
+    def _draw(self, n: int, rng: np.random.Generator) -> np.ndarray:
+        k = self._shape[0]
+        if self._distribution == "uniform":
+            return self.ppf(rng.uniform(size=(n, k)))
+        assert self._dist is not None
+        if self._range is None:
+            return np.asarray(self._dist.rvs(size=n, random_state=rng)).reshape(n, k)
+        low, high = self._range
+        out = np.empty((n, k))
+        filled = 0
+        drawn = 0
+        budget = 1000 * n + 1000
+        while filled < n:
+            if drawn > budget:
+                raise RuntimeError(
+                    "mvnormal draws fall outside range too often "
+                    f"(accepted {filled} of {drawn})."
                 )
+            batch = max(2 * (n - filled), 16)
+            cand = np.asarray(self._dist.rvs(size=batch, random_state=rng)).reshape(
+                batch, k
+            )
+            drawn += batch
+            ok = cand[np.all((cand >= low) & (cand <= high), axis=1)]
+            take = min(len(ok), n - filled)
+            out[filled : filled + take] = ok[:take]
+            filled += take
+        return out
 
-        logger.debug("Sampled value from IndependentVectorParameter: %s", result)
-        return result
+    def ppf(self, u: np.ndarray) -> np.ndarray:
+        """Map ``u`` in [0, 1]^N element-wise to values (``"uniform"`` only)."""
+        u = np.asarray(u, dtype=float)
+        if not self._is_sampled:
+            return np.broadcast_to(self._value.astype(float), u.shape).copy()
+        if self._distribution != "uniform":
+            raise ValueError(
+                "ppf is only defined for 'uniform' vectors, not 'mvnormal'."
+            )
+        assert self._range is not None
+        low, high = self._range
+        if self._param_type == "int":
+            out = np.minimum(np.floor(low + u * (high - low + 1)), high)
+        elif self._param_type == "bool":
+            out = (u >= 0.5).astype(float)
+        elif self._scale == "log":
+            out = 10 ** (np.log10(low) + u * (np.log10(high) - np.log10(low)))
+        else:
+            out = low + u * (high - low)
+        return np.asarray(out, dtype=float)
+
+    def log_prob(self, x: np.ndarray) -> np.ndarray:
+        """Log prior density of each row of ``x`` (shape ``(n, N)``).
+
+        Returns an array of length n; ``-inf`` outside the range. A fixed
+        parameter always returns 0.
+        """
+        x = np.atleast_2d(np.asarray(x, dtype=float))
+        if not self._is_sampled:
+            return np.zeros(x.shape[0])
+        inside = np.ones(x.shape[0], dtype=bool)
+        if self._range is not None:
+            low, high = self._range
+            inside = np.all((x >= low) & (x <= high), axis=1)
+        if self._distribution == "mvnormal":
+            assert self._dist is not None
+            lp = np.atleast_1d(self._dist.logpdf(x)) - self._log_mass
+        else:
+            assert self._range is not None
+            low, high = self._range
+            if self._param_type == "int":
+                lp = np.full(x.shape[0], -np.sum(np.log(high - low + 1)))
+                inside &= np.all(x == np.round(x), axis=1)
+            elif self._param_type == "bool":
+                lp = np.full(x.shape[0], -self._shape[0] * np.log(2.0))
+            elif self._scale == "log":
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    lp = -np.sum(np.log(x) + np.log(np.log(high) - np.log(low)), axis=1)
+            else:
+                width = high - low
+                lp = np.full(x.shape[0], -np.sum(np.log(width)))
+        return np.where(inside, lp, -np.inf)
+
+    def to_config(self) -> dict[str, Any]:
+        """Describe this parameter as a JSON-compatible dict."""
+        return {
+            "type": "vector",
+            "value": self._value.tolist(),
+            "is_sampled": self._is_sampled,
+            "range": (
+                None
+                if self._range is None
+                else [self._range[0].tolist(), self._range[1].tolist()]
+            ),
+            "distribution": self._distribution,
+            "cov": None if self._cov is None else self._cov.tolist(),
+            "mean": None if self._mean is None else self._mean.tolist(),
+            "scale": self._scale,
+            "param_type": self._param_type,
+        }
 
     def copy(self) -> IndependentVectorParameter:
-        """Return a copy preserving configuration.
-
-        Returns:
-            IndependentVectorParameter: A new parameter with the same configuration.
-        """
-        # Reconstruct range in original format
-        if self._range is not None:
-            range_copy = (self._range[0].copy(), self._range[1].copy())
-        else:
-            range_copy = None
-
-        # Get covariance if mvnormal
-        cov_copy = None
-        if self._distribution == "mvnormal" and hasattr(self, "_cov"):
-            cov_copy = self._cov.copy()
-
-        result = IndependentVectorParameter(
-            value=self.value.copy(),
-            is_sampled=self.is_sampled,
-            range=range_copy,
-            distribution=self._distribution,  # Use _distribution to get Literal type
-            cov=cov_copy,
-            param_type=self.param_type,
+        """Return a copy with the same configuration."""
+        return IndependentVectorParameter(
+            value=self._value.copy(),
+            is_sampled=self._is_sampled,
+            range=(
+                None
+                if self._range is None
+                else (self._range[0].copy(), self._range[1].copy())
+            ),
+            distribution=self._distribution,
+            cov=None if self._cov is None else self._cov.copy(),
+            mean=None if self._mean is None else self._mean.copy(),
+            scale=self._scale,
+            param_type=self._param_type,
         )
-        logger.debug("Copied IndependentVectorParameter: %s", result)
-        return result

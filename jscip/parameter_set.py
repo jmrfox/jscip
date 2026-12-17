@@ -51,9 +51,7 @@ class ParameterSet(pd.Series):
             raise ValueError("Constraint must be a callable function.")
         result = constraint(self)
         if not isinstance(result, (bool, np.bool_)):
-            raise ValueError(
-                "Constraint function must return a boolean value."
-            )
+            raise ValueError("Constraint function must return a boolean value.")
         return result
 
     def copy(self, deep: bool = True) -> ParameterSet:
@@ -93,9 +91,7 @@ class ParameterSet(pd.Series):
             ValueError: If ``new_index`` is not a list or tuple.
         """
         if not isinstance(new_index, (list, tuple)):
-            raise ValueError(
-                "New index must be a list or tuple of parameter names."
-            )
+            raise ValueError("New index must be a list or tuple of parameter names.")
         new_series = super().reindex(new_index)
         result = ParameterSet(new_series)
         logger.debug("Reindexed ParameterSet: %s", result)

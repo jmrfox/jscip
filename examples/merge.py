@@ -94,6 +94,7 @@ environment = ParameterBank(
 model.merge(kinematics)
 model.merge(environment)
 
+
 def kinetic_energy(ps):
     return 0.5 * ps["mass"] * ps["velocity"] ** 2
 
