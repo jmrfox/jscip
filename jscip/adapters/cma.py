@@ -37,7 +37,7 @@ import numpy as np
 import pandas as pd
 
 from .._rng import SeedLike, resolve_rng
-from ..bank import ConstraintSamplingError, ParameterBank
+from ..bank import ParameterBank
 from ..constraints import as_constraint
 from ..parameter_set import ParameterSet
 
@@ -62,11 +62,14 @@ _OWNED_OPTIONS = {
 _HISTORY_COLUMNS = ("iteration", "objective", "feasible")
 #: pycma's default tolerances, made relative to the objective's own scale.
 _RELATIVE_TOLERANCES = {"tolfun": 1e-11, "tolfunhist": 1e-12}
-#: Batches used to measure that scale.
+#: Batches' worth of real (not penalty) values used to measure that scale.
 _SCALE_BATCHES = 10
-#: Draws per attempt when looking for a feasible point. The last one is only for
-#: vectorized constraints; it takes a minute with row-by-row Python functions.
-_FEASIBLE_DRAWS = (1_000, 10_000, 100_000)
+#: Values this many times further from the best than the next one are penalties.
+_PENALTY_GAP = 1e6
+#: Draws when looking for a feasible point. Row-by-row Python constraints are far
+#: slower to check than vectorized ones.
+_FEASIBLE_DRAWS = 100_000
+_FEASIBLE_DRAWS_SLOW = 10_000
 #: Stands in for "worst value so far" until a set has been evaluated.
 _NO_VALUE_YET = 1e10
 
@@ -275,7 +278,7 @@ class BankCMA:
             ``maxiter``, ``ftarget`` or ``tolfun`` (see ``cma.CMAOptions()``).
             ``maxfevals`` counts all candidates, also those left out.
             ``tolfun`` and ``tolfunhist`` are absolute if given; by default
-            they are 1e-11 and 1e-12 times the spread of the first
+            they are 1e-11 and 1e-12 times the spread of the best early
             objective values, so that the units do not matter.
 
     Raises:
@@ -343,7 +346,7 @@ class BankCMA:
                 )
         # Off until the objective's scale is known.
         self._relative = [k for k in _RELATIVE_TOLERANCES if k not in opts]
-        self._scales: list[float] = []
+        self._values = np.empty(0)  # every finite objective so far
         options = {
             "verbose": -9,
             "verb_disp": 0,
@@ -394,18 +397,21 @@ class BankCMA:
             return self.bank.to_unit(x0)
         if self._lagrangian is not None:
             return None  # pycma steers by the constraints themselves
+        # Draw from the whole box, as CMA-ES does: a narrow prior could miss the
+        # feasible region.
         fast = all(as_constraint(c).vectorized for c in self.bank.constraints)
-        for draws in _FEASIBLE_DRAWS if fast else _FEASIBLE_DRAWS[:-1]:
-            draws = max(draws, self.bank.max_attempts)
-            patient = ParameterBank(
-                self.bank.parameters, self.bank.constraints, max_attempts=draws
-            )
-            try:
-                return self.bank.to_unit(self.bank.to_array(patient.sample(rng=rng)))
-            except ConstraintSamplingError:
-                pass
+        budget = _FEASIBLE_DRAWS if fast else _FEASIBLE_DRAWS_SLOW
+        budget = max(budget, self.bank.max_attempts)
+        drawn = 0
+        while drawn < budget:
+            n = min(1_000 + 9 * drawn, _FEASIBLE_DRAWS, budget - drawn)
+            x = self.bank.from_unit(rng.random((n, self.bank.dim)))
+            feasible = self.bank.is_feasible(x)
+            if feasible.any():
+                return self.bank.to_unit(x[np.argmax(feasible)])
+            drawn += n
         raise ValueError(
-            f"x0 breaks the constraints, and none of {draws} random draws "
+            f"x0 breaks the constraints, and none of {drawn} random draws "
             "satisfies them. Pass a feasible x0, relax the constraints, or raise "
             "the bank's max_attempts."
         )
@@ -497,18 +503,32 @@ class BankCMA:
     def _update_tolerances(self, objective: np.ndarray) -> None:
         """Scale pycma's absolute tolerances to the objective's units.
 
-        The scale is the smallest distance from best to median in the first
-        batches: one batch alone could be inflated by exploding simulations.
+        The scale is the spread of the best values among the early ones.
+        Simulators often return a huge number such as 1e9 for a failed run.
+        Such penalties are left out: a converging run fills every distance from
+        the best value, so a wide gap there separates them from real values.
         """
-        if not self._relative or len(self._scales) == _SCALE_BATCHES:
+        if not self._relative:
             return
-        values = objective[np.isfinite(objective)]
-        scale = float(np.median(values) - values.min()) if len(values) else 0.0
-        if not (np.isfinite(scale) and scale > 0):
+        finite = objective[np.isfinite(objective)]
+        self._values = np.concatenate([self._values, finite])
+        if not len(self._values):
             return
-        self._scales.append(scale)
+        popsize = self._es.popsize
+        with np.errstate(over="ignore"):
+            distance = self._values - self._values.min()
+            ranked = np.sort(distance)
+            gap = (ranked[:-1] > 0) & (ranked[1:] / _PENALTY_GAP > ranked[:-1])
+            real = (
+                distance[distance <= ranked[np.argmax(gap)]] if gap.any() else distance
+            )
+            early = np.sort(real[: _SCALE_BATCHES * popsize])
+            # Zero turns the tolerances off while there is too little to go on.
+            scale = float(early[:popsize][-1] - early[0]) if len(real) >= 3 else 0.0
+        if not np.isfinite(scale):
+            scale = 0.0
         for name in self._relative:
-            self._es.opts[name] = _RELATIVE_TOLERANCES[name] * min(self._scales)
+            self._es.opts[name] = _RELATIVE_TOLERANCES[name] * scale
 
     def _update_best(self, objective: np.ndarray, feasible: np.ndarray) -> None:
         ok = np.isfinite(objective)

@@ -351,6 +351,21 @@ def test_narrow_feasible_region_with_an_infeasible_start(seed):
     assert res.value < 1e-3
 
 
+def test_narrow_prior_does_not_hide_the_feasible_region():
+    narrow = {"kind": "normal", "loc": 0.5, "scale": 0.02}
+    bank = ParameterBank(
+        {
+            "a": IndependentScalarParameter(
+                0.5, is_sampled=True, range=(0.0, 1.0), distribution=narrow
+            ),
+            "b": IndependentScalarParameter(0.5, is_sampled=True, range=(0.0, 1.0)),
+        },
+        constraints=["a > 0.65"],
+    )
+    res = minimize(bank, lambda ps: (ps["a"] - 0.8) ** 2 + ps["b"] ** 2, seed=0)
+    assert res.best["a"] == pytest.approx(0.8, abs=1e-3)
+
+
 @pytest.mark.parametrize("seed", range(3))
 def test_constrained_ftarget_is_met_by_a_feasible_set(seed):
     res = minimize(
@@ -436,6 +451,31 @@ def test_exploding_simulations_do_not_loosen_the_tolerances():
 
     res = minimize(neuron_bank(), fn, seed=0, maxfevals=3000)
     assert res.value < 1e-9
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_graded_penalties_do_not_loosen_the_tolerances(seed):
+    def fn(ps):  # penalties in nearly all early batches
+        error = log_error(ps)
+        return error if error < 0.5 else 1e12 * (1 + error)
+
+    res = minimize(neuron_bank(), fn, seed=seed, maxfevals=3000)
+    assert res.value < 1e-9
+
+
+@pytest.mark.parametrize("failed", [1e9, np.nan])
+@pytest.mark.parametrize("seed", range(6))
+def test_failures_over_most_of_the_box_in_volts_squared(seed, failed):
+    def fn(ps):
+        tau = ps["C_m"] / ps["g_Na"]
+        return voltage_error_squared(ps) if 2e-3 < tau < 2e-2 else failed
+
+    res = minimize(neuron_bank(), fn, seed=seed, maxfevals=3000)
+    if failed == 1e9 and "tolflatfitness" in res.stop:
+        # Batches of nothing but the same penalty give no direction. NaN does.
+        assert (res.history["objective"].tail(14) == 1e9).all()
+    else:
+        assert res.value**0.5 < 1e-8  # 0.01 uV
 
 
 def test_explicit_tolerances_are_absolute():

@@ -58,9 +58,12 @@ fit.stop      # why pycma stopped, e.g. {"maxfevals": 1500}
   that break a constraint and are never simulated.
 - The units of the objective don't matter: A² works as well as pA². By default a
   run converges (`tolfun`, `tolfunhist`) when the objective changes by less than
-  about 1e-11 of its spread in the first batches. Values you pass for these two
+  about 1e-11 of the spread of the best early values. Values you pass for these two
   options are absolute, in the objective's units.
 - If a simulation fails, return NaN. It is ranked behind every successful one.
+  Don't return a large number such as 1e9 instead: a few batches of equal
+  penalties end the run (`tolflatfitness`), while NaN still steers it back
+  toward sets that work.
 - The same `seed`, 0 included, gives the same run, and NumPy's global random
   state is left as it was. This does not hold for fits running in several
   threads of one process; use processes instead.
@@ -141,7 +144,7 @@ minimize(
 evaluated successfully.
 
 In the default mode, if `x0` breaks the constraints, the adapter first draws
-random sets until one satisfies them, to know which way to steer. If it finds
+random sets from the ranges until one satisfies them, to know which way to steer. If it finds
 none in 100,000 draws (10,000 if a constraint is a plain Python function, which is
 slower to check), it raises an error, and you need to pass a feasible `x0`.
 
