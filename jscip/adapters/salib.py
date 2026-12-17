@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 import pandas as pd
 
+from ..distributions import is_log_uniform
 from ..parameters import IndependentScalarParameter, IndependentVectorParameter
 
 if TYPE_CHECKING:
@@ -102,20 +103,13 @@ def _scalar_dist(prior: ScalarPrior) -> tuple[str, list[float]] | None:
     low, high = prior.support
     if family == "uniform":
         return "unif", [low, high]
-    if family not in (
-        "loguniform",
-        "reciprocal",
-        "norm",
-        "truncnorm",
-        "lognorm",
-        "triang",
-    ):
+    if is_log_uniform(frozen):
+        return "logunif", [low, high]
+    if family not in ("norm", "truncnorm", "lognorm", "triang"):
         return None
     shapes, loc, scale = frozen.dist._parse_args(*frozen.args, **frozen.kwds)
     loc, scale = float(loc), float(scale)
     truncated = (low, high) != tuple(float(v) for v in frozen.support())
-    if family in ("loguniform", "reciprocal"):
-        return ("logunif", [low, high]) if loc == 0 else None
     if family == "truncnorm" or (family == "norm" and truncated):
         return "truncnorm", [low, high, loc, scale]
     if family == "norm":

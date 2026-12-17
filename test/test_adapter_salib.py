@@ -106,6 +106,27 @@ def test_unit_problem_covers_every_sampled_dimension():
             "lognorm",
             [np.log(1e-8), 0.5],
         ),
+        # scale="log" alone does not make a prior log-uniform.
+        (
+            S(
+                1e-8,
+                is_sampled=True,
+                scale="log",
+                distribution=stats.lognorm(0.5, scale=1e-8),
+            ),
+            "lognorm",
+            [np.log(1e-8), 0.5],
+        ),
+        (
+            S(
+                2e-9,
+                is_sampled=True,
+                scale="log",
+                distribution=stats.uniform(1e-9, 9e-9),
+            ),
+            "unif",
+            [1e-9, 1e-8],
+        ),
         (
             S(2.0, is_sampled=True, distribution=stats.triang(0.25, loc=1, scale=4)),
             "triang",
@@ -134,6 +155,7 @@ def test_raw_problem_matches_the_prior(param, dist, bounds):
         # Truncated or shifted versions that SALib cannot express.
         S(1.0, is_sampled=True, range=(0.5, 2), distribution=stats.lognorm(0.5)),
         S(2.0, is_sampled=True, distribution=stats.lognorm(0.5, loc=1)),
+        S(2.0, is_sampled=True, distribution=stats.loguniform(1, 10, loc=1)),
         # SALib rejects triangles that end below zero.
         S(-60.0, is_sampled=True, distribution=stats.triang(0.5, -70, 20)),
     ],
@@ -250,9 +272,9 @@ def test_constraints_need_an_explicit_choice(method):
 
 
 def test_an_explicit_loguniform_prior_is_log_transformed_once():
-    """Holds whether or not the core reports such a parameter as log-scaled."""
     p = S(1e-7, is_sampled=True, distribution=stats.loguniform(1e-9, 1e-5))
     bank = ParameterBank({"g": p})
+    assert bank.log_scale_mask.all()
     problem = adapter.to_salib_problem(bank)
     assert problem["dists"] == ["logunif"]
     np.testing.assert_allclose(problem["bounds"], [[1e-9, 1e-5]], rtol=1e-12)
