@@ -9,6 +9,8 @@ nav:
   - Adapters:
       - Optuna: adapters/optuna.md
       - SALib: adapters/salib.md
+      - BluePyOpt: adapters/bluepyopt.md
+      - DEAP: adapters/deap.md
   - API Reference: api.md
 
 plugins:

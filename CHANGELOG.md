@@ -20,6 +20,13 @@
   `suggest`, `make_objective`, `constraints_func`, `enqueue_design` and
   `study_to_dataframe` run Optuna studies over a bank, with constraints,
   multi-objective studies and starting points drawn from the prior.
+- **BluePyOpt adapter** (`pip install "jscip[bluepyopt]"`):
+  `jscip.adapters.bluepyopt.BankEvaluator` turns a bank and an objective
+  function into a BluePyOpt evaluator.
+- **DEAP adapter** (`pip install "jscip[deap]"`):
+  `jscip.adapters.deap.register_bank` registers a bank's individuals,
+  population and bounded operators on a DEAP toolbox.
+  `individual_to_instance` and `hof_to_dataframe` read the results of both.
 
 - **SALib adapter** (`jscip.adapters.salib`, `pip install "jscip[salib]"`) for
   global sensitivity analysis. `sample` builds Sobol, Morris, FAST and Latin
