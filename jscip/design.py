@@ -58,7 +58,15 @@ def _map_through_priors(bank: ParameterBank, u: np.ndarray) -> np.ndarray:
             x[:, j : j + p.size] = p.ppf(u[:, j : j + p.size])
             j += p.size
         else:
-            x[:, j] = p.ppf(u[:, j])
+            col = u[:, j]
+            if p.prior_vanishes_at_edges:
+                # An unscrambled design has points at exactly 0 (and some at
+                # 1). For a prior whose density is 0 at its support's edge
+                # (lognormal, gamma at 0), move them to the middle of the
+                # first (last) cell so every point has a finite density.
+                half = 0.5 / len(col)
+                col = np.clip(col, half, 1.0 - half)
+            x[:, j] = p.ppf(col)
             j += 1
     return x
 
@@ -101,6 +109,8 @@ def scalar_grid_points(
                 points = np.logspace(np.log10(low), np.log10(high), count)
             else:
                 points = np.linspace(low, high, count)
+            # 10 ** log10(high) can miss high by a rounding step.
+            points = np.clip(points, low, high)
         else:
             points = param.ppf((np.arange(count) + 0.5) / count)
     values = cast_array(points, param.param_type)
@@ -118,6 +128,7 @@ def _vector_axis(p: IndependentVectorParameter, i: int, n: int) -> np.ndarray:
         pts = np.logspace(np.log10(lo), np.log10(hi), n)
     else:
         pts = np.linspace(lo, hi, n)
+    pts = np.clip(pts, lo, hi)
     if p.param_type in ("int", "bool"):
         pts = np.unique(np.round(pts))
     return pts

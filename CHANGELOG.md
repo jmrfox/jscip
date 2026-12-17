@@ -57,8 +57,10 @@ core to build on.
   `ValueError`.** `p.value = 150.7` on a parameter declared with `100` used
   to store 150.7 (0.1) and is now refused instead of being cut to 150. Whole
   floats such as `150.0` are accepted and stored as `150`. Declare the
-  parameter with a float (`100.0`) to store fractions. Constructors still
-  round, as before.
+  parameter with a float (`100.0`) to store fractions. The same applies to
+  changing `param_type` to `"int"` when the value is fractional. Constructors
+  still truncate, as in 0.1: `IndependentScalarParameter(1.7,
+  param_type="int")` stores 1.
 - **Bool parameters read from float arrays round at 0.5** (`0.1` is `False`),
   matching `from_unit`. Any nonzero float used to be `True`.
 - **Distribution configs reject unknown keys** (for example `"std"` for

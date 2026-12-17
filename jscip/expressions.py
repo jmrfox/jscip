@@ -28,25 +28,30 @@ import ast
 import functools
 import operator
 from collections.abc import Callable, Collection, Mapping
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
 
-def _reduce_last(fn: Callable[..., Any]) -> Callable[[Any], Any]:
-    """Reduce over the last axis, so a batch of vectors gives one value per row."""
+def _reduce_last(
+    fn: Callable[..., Any], keepdims: bool = False
+) -> Callable[[Any], Any]:
+    """Reduce over the last axis, so a batch of vectors gives one value per row.
+
+    For one parameter set a vector ``(k,)`` reduces to a number. In batch
+    mode (``keepdims``) a batch of vectors ``(n, k)`` gives ``(n, 1)``,
+    lining up with batch scalars, which are evaluated with shape ``(n, 1)``.
+    """
 
     def reduce(x: Any) -> Any:
         arr = np.asarray(x)
-        # keepdims: a batch of vectors (n, k) gives (n, 1), lining up with
-        # batch scalars, which are evaluated with shape (n, 1).
-        return fn(arr, axis=-1, keepdims=True) if arr.ndim else arr
+        return fn(arr, axis=-1, keepdims=keepdims) if arr.ndim else arr
 
     return reduce
 
 
 def _variadic(
-    fn: Callable[[Any, Any], Any], reduce: Callable[..., Any]
+    fn: Callable[[Any, Any], Any], reduce: Callable[..., Any], keepdims: bool = False
 ) -> Callable[..., Any]:
     """``max(a, b, ...)`` is element-wise; ``max(v)`` reduces a vector."""
 
@@ -54,7 +59,7 @@ def _variadic(
         if not args:
             raise ValueError("min()/max() need at least one argument.")
         if len(args) == 1:
-            return _reduce_last(reduce)(args[0])
+            return _reduce_last(reduce, keepdims)(args[0])
         return functools.reduce(fn, args)
 
     return apply
@@ -82,6 +87,16 @@ FUNCTIONS: dict[str, Callable[..., Any]] = {
     "mean": _reduce_last(np.mean),
     "norm": _reduce_last(np.linalg.norm),
 }
+# Batch mode: reductions keep the reduced axis (see evaluate_batch).
+_BATCH_FUNCTIONS: dict[str, Callable[..., Any]] = {
+    **FUNCTIONS,
+    "min": _variadic(np.minimum, np.min, keepdims=True),
+    "max": _variadic(np.maximum, np.max, keepdims=True),
+    "sum": _reduce_last(np.sum, keepdims=True),
+    "mean": _reduce_last(np.mean, keepdims=True),
+    "norm": _reduce_last(np.linalg.norm, keepdims=True),
+}
+
 # Allowed number of positional arguments per function: (min, max or None).
 ARITY: dict[str, tuple[int, int | None]] = dict.fromkeys(FUNCTIONS, (1, 1))
 ARITY.update({"round": (1, 2), "min": (1, None), "max": (1, None), "where": (3, 3)})
@@ -112,6 +127,11 @@ def _numeric(x: Any) -> Any:
     if isinstance(x, np.ndarray) and x.dtype == bool:
         return x.astype(np.int64)
     return x
+
+
+class _Ctx(NamedTuple):
+    scope: Collection[str] | None
+    funcs: Mapping[str, Callable[..., Any]]
 
 
 class Expression:
@@ -160,7 +180,7 @@ class Expression:
         but missing from ``values`` raises ``KeyError`` (it is not computed
         yet), even if it is also a constant such as ``e``.
         """
-        return self._eval(self._tree, values, scope)
+        return self._eval(self._tree, values, _Ctx(scope, FUNCTIONS))
 
     def evaluate_batch(
         self,
@@ -174,7 +194,7 @@ class Expression:
         broadcast row by row against vector columns ``(n, k)``.
         """
         view = {k: (v[:, None] if v.ndim == 1 else v) for k, v in columns.items()}
-        out = np.asarray(self._eval(self._tree, view, scope))
+        out = np.asarray(self._eval(self._tree, view, _Ctx(scope, _BATCH_FUNCTIONS)))
         if out.ndim == 0:
             return np.full(n, out.item())
         if out.shape == (n, 1):
@@ -252,6 +272,19 @@ class Expression:
                     f"{node.func.id}() takes {expected} argument(s), got {count} "
                     f"(in {self.source!r})."
                 )
+            if (
+                node.func.id == "round"
+                and count == 2
+                and not (
+                    isinstance(node.args[1], ast.Constant)
+                    and isinstance(node.args[1].value, int)
+                    and not isinstance(node.args[1].value, bool)
+                )
+            ):
+                raise ValueError(
+                    f"round()'s digits must be a literal whole number, such as "
+                    f"round(x, 2) (in {self.source!r})."
+                )
             names = set()
             for arg in node.args:
                 names |= self._check(arg)
@@ -260,9 +293,7 @@ class Expression:
             f"{type(node).__name__} is not allowed in expression {self.source!r}."
         )
 
-    def _eval(
-        self, node: ast.AST, values: Mapping[str, Any], scope: Collection[str] | None
-    ) -> Any:
+    def _eval(self, node: ast.AST, values: Mapping[str, Any], ctx: _Ctx) -> Any:
         if isinstance(node, ast.Constant):
             # Integers become floats so ``**`` cannot build huge integers.
             if isinstance(node.value, int) and not isinstance(node.value, bool):
@@ -272,45 +303,45 @@ class Expression:
             # Parameter names win over the constants pi and e.
             if node.id in values:
                 return values[node.id]
-            if node.id in CONSTANTS and (scope is None or node.id not in scope):
+            if node.id in CONSTANTS and (ctx.scope is None or node.id not in ctx.scope):
                 return CONSTANTS[node.id]
             raise KeyError(node.id)
         if isinstance(node, ast.BinOp):
             return _BINOPS[type(node.op)](
-                _numeric(self._eval(node.left, values, scope)),
-                _numeric(self._eval(node.right, values, scope)),
+                _numeric(self._eval(node.left, values, ctx)),
+                _numeric(self._eval(node.right, values, ctx)),
             )
         if isinstance(node, ast.UnaryOp):
-            operand = self._eval(node.operand, values, scope)
+            operand = self._eval(node.operand, values, ctx)
             if isinstance(node.op, ast.USub):
                 return -_numeric(operand)
             if isinstance(node.op, ast.UAdd):
                 return +_numeric(operand)
             return np.logical_not(operand)
         if isinstance(node, ast.Compare):
-            left = self._eval(node.left, values, scope)
+            left = self._eval(node.left, values, ctx)
             result: Any = True
             for op, comp in zip(node.ops, node.comparators, strict=True):
-                right = self._eval(comp, values, scope)
+                right = self._eval(comp, values, ctx)
                 result = np.logical_and(result, _CMPOPS[type(op)](left, right))
                 left = right
             return result
         if isinstance(node, ast.BoolOp):
             combine = np.logical_and if isinstance(node.op, ast.And) else np.logical_or
-            result = self._eval(node.values[0], values, scope)
+            result = self._eval(node.values[0], values, ctx)
             for value in node.values[1:]:
-                result = combine(result, self._eval(value, values, scope))
+                result = combine(result, self._eval(value, values, ctx))
             return result
         if isinstance(node, ast.IfExp):
             return np.where(
-                self._eval(node.test, values, scope),
-                self._eval(node.body, values, scope),
-                self._eval(node.orelse, values, scope),
+                self._eval(node.test, values, ctx),
+                self._eval(node.body, values, ctx),
+                self._eval(node.orelse, values, ctx),
             )
         if isinstance(node, ast.Call):
             assert isinstance(node.func, ast.Name)
-            args = [self._eval(a, values, scope) for a in node.args]
-            return FUNCTIONS[node.func.id](*args)
+            args = [self._eval(a, values, ctx) for a in node.args]
+            return ctx.funcs[node.func.id](*args)
         raise AssertionError(
             "unreachable: expression was validated"
         )  # pragma: no cover

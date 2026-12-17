@@ -15,6 +15,7 @@ are shorthands that build the scalar or vector class from their arguments.
 from __future__ import annotations
 
 import logging
+import numbers
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -73,12 +74,22 @@ def cast_array(values: Any, param_type: ParamType | None) -> np.ndarray:
 
 
 def _check_whole(value: Any, param_type: Any) -> None:
-    """Refuse to silently truncate a fractional number into an int parameter."""
-    if (
-        param_type == "int"
-        and isinstance(value, (float, np.floating))
-        and not float(value).is_integer()
-    ):
+    """Refuse to silently truncate a fractional number into an int parameter.
+
+    Covers Python and NumPy floats, 0-d arrays and ``Decimal``; ints, bools
+    and strings (parsed later) pass through.
+    """
+    if param_type != "int":
+        return
+    if isinstance(value, np.ndarray) and value.ndim == 0:
+        value = value[()]
+    if isinstance(value, (str, bytes, bool, int, np.integer, np.bool_)):
+        return
+    try:
+        whole = value == int(value)
+    except (TypeError, ValueError, OverflowError):
+        whole = not isinstance(value, numbers.Number)
+    if not whole:
         raise ValueError(
             f"Cannot assign {value} to an int parameter: it is not a whole number. "
             "Declare the parameter with a float value (e.g. 100.0) to store fractions."
@@ -451,6 +462,7 @@ class IndependentScalarParameter(IndependentParameter):
 
     def _retype(self) -> None:
         old_value = self._value
+        _check_whole(self._value, self._param_type)
         self._value = self._apply_type_constraint(self._value)
         try:
             self._check_scale_fits()
@@ -606,6 +618,20 @@ class IndependentScalarParameter(IndependentParameter):
         if self._prior is None:
             return np.zeros_like(x, dtype=float)
         return self._prior.log_prob(x)
+
+    @property
+    def prior_vanishes_at_edges(self) -> bool:
+        """Whether the prior is a continuous non-flat distribution.
+
+        Its density may be 0 at the support's edges, so ``ppf(0)`` or
+        ``ppf(1)`` can give a value with ``log_prob = -inf``.
+        """
+        prior = self._prior
+        return (
+            prior is not None
+            and not prior.discrete
+            and not (prior._flat or prior._log_flat)
+        )
 
     def ppf(self, u: Any) -> np.ndarray:
         """Map ``u`` in [0, 1] through the prior's inverse CDF."""
@@ -858,6 +884,18 @@ class IndependentVectorParameter(IndependentParameter):
                 "A sampled vector needs low < high in every element; use "
                 "is_sampled=False for a fixed value."
             )
+        if (
+            is_sampled
+            and distribution == "uniform"
+            and self._range is not None
+            and not (
+                np.all(np.isfinite(self._range[0]))
+                and np.all(np.isfinite(self._range[1]))
+            )
+        ):
+            raise ValueError(
+                f"A sampled 'uniform' vector needs a finite range, got {range}."
+            )
         if scale == "log":
             if distribution != "uniform" or self._param_type != "float":
                 raise ValueError("scale='log' needs a float 'uniform' vector.")
@@ -939,6 +977,13 @@ class IndependentVectorParameter(IndependentParameter):
                 f"Value {self._value} is not within range [{low_arr}, {high_arr}]"
             )
         return (low_arr, high_arr)
+
+    def _retype(self) -> None:
+        if self._scale == "log" and self._param_type != "float":
+            raise ValueError("scale='log' needs a float 'uniform' vector.")
+        for v in self._value.ravel():
+            _check_whole(v, self._param_type)
+        self._value = np.array([self._apply_type_constraint(x) for x in self._value])
 
     @property
     def value(self) -> np.ndarray:

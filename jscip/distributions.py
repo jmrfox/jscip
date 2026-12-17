@@ -235,7 +235,8 @@ class ScalarPrior:
             )
         name = getattr(getattr(dist, "dist", None), "name", "")
         self._flat = name == "uniform"
-        self._log_flat = name in ("loguniform", "reciprocal")
+        # The closed form below is for an unshifted log-uniform only.
+        self._log_flat = name in ("loguniform", "reciprocal") and _loc(dist) == 0
         if range_ is None:
             low, high = support_low, support_high
         else:
@@ -244,9 +245,10 @@ class ScalarPrior:
                 low, high = float(np.ceil(low)), float(np.floor(high))
             # scipy computes e.g. a uniform's top as loc + scale, which can
             # miss the declared bound by a rounding step: snap to the range.
-            if _close(low, support_low):
+            width = high - low
+            if _close(low, support_low, width):
                 support_low = low
-            if _close(high, support_high):
+            if _close(high, support_high, width):
                 support_high = high
             low, high = max(low, support_low), min(high, support_high)
             if low > high:
@@ -331,8 +333,23 @@ class ScalarPrior:
         return np.asarray(lp, dtype=float)
 
 
-def _close(a: float, b: float) -> bool:
-    """Equal up to a few rounding steps (both finite)."""
+def _close(a: float, b: float, width: float) -> bool:
+    """Equal up to a few rounding steps of ``loc + scale``.
+
+    The tolerance is relative to the numbers themselves and to the range's
+    width, never absolute, so bounds of 1e-10 and 0 (in siemens or farads)
+    stay different.
+    """
     if not (np.isfinite(a) and np.isfinite(b)):
         return a == b
-    return abs(a - b) <= 1e-9 * max(1.0, abs(a), abs(b))
+    scale = max(abs(a), abs(b), abs(width) if np.isfinite(width) else 0.0)
+    return bool(abs(a - b) <= 16 * np.finfo(float).eps * scale)
+
+
+def _loc(dist: Any) -> float:
+    """The ``loc`` of a frozen scipy distribution."""
+    try:
+        _, loc, _ = dist.dist._parse_args(*dist.args, **dist.kwds)
+    except Exception:  # noqa: BLE001 - unknown distribution object
+        return float("nan")
+    return float(loc)
