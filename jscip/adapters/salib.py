@@ -428,8 +428,8 @@ def analyze(
         Columns are ``S1``, ``S1_conf``, ``ST`` and ``ST_conf`` for
         ``"sobol"`` and ``"fast"``, ``S1`` and ``S1_conf`` for ``"latin"``,
         and ``mu``, ``mu_star``, ``sigma`` and ``mu_star_conf`` for
-        ``"morris"``, whose effects are per full width of the prior (quantile
-        0 to 1). With ``second_order``, one row per pair of dimensions with
+        ``"morris"``, whose effects are per unit of prior quantile (from the
+        prior's lowest value to its highest). With ``second_order``, one row per pair of dimensions with
         columns ``S2`` and ``S2_conf``.
     """
     _check_method(method)
