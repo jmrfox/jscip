@@ -1,12 +1,13 @@
 # CMA-ES
 
-CMA-ES is a good first choice for fitting 3 to 100 continuous parameters when
-the objective has no gradient, as with most neuron simulations.
+CMA-ES is a good first choice for fitting 3 to 100 parameters when the objective
+has no gradient, as with most neuron simulations. It suits continuous parameters
+best; int and bool parameters work too.
 `jscip.adapters.cma` runs [pycma](https://github.com/CMA-ES/pycma) over a
 bank's sampled parameters.
 
 ```bash
-pip install "jscip[cma]"
+pip install "jscip[cma]"   # pycma 4.0 or newer
 ```
 
 ## Fit a cell
@@ -32,6 +33,8 @@ t = np.linspace(0, 0.1, 200)
 def simulate(ps):  # response to a 50 pA step
     return ps["E_L"] + 5e-11 / ps["g_leak"] * (1 - np.exp(-t / ps["tau_m"]))
 
+# The "recording" comes from known values of g_leak, C_m and E_L (the bank's
+# order), which the fit should recover.
 recorded = simulate(bank.array_to_instance(np.array([5e-9, 1e-10, -0.070])))
 
 def rms_mV(ps):
@@ -39,20 +42,24 @@ def rms_mV(ps):
 
 fit = minimize(bank, rms_mV, seed=1, maxfevals=1500)
 fit.best      # ParameterSet, fixed and derived values included
-fit.value     # its objective
+fit.value     # its objective, close to 0 here because there is no noise
 fit.history   # DataFrame: parameters, iteration, objective, feasible
 fit.stop      # why pycma stopped, e.g. {"tolfun": 1e-11}
 ```
 
+- The objective is minimized. Return the negative of a score to maximize it.
 - `x0` is where the search starts: `"default"` (each parameter's `value`),
   `"center"`, or a parameter set such as `bank.sample(seed=0)`.
-- `sigma0` is the first step size as a fraction of each range (of the log range
-  for `scale="log"`). Lower it when the start is already good.
+- `sigma0` (default 0.25) is the first step size as a fraction of each range (of
+  the log range for `scale="log"`). Lower it when the start is already good.
 - Other keyword arguments are pycma options: `maxfevals`, `maxiter`,
-  `popsize`, `ftarget`, `tolfun` and so on.
-- If a simulation fails, return NaN. It is ranked behind every other set.
-- The same `seed` gives the same run. NumPy's global random state is not
-  touched.
+  `popsize`, `ftarget`, `tolfun` and so on. Without a budget the run ends when
+  pycma stops making progress. `maxfevals` counts every candidate, also those
+  that break a constraint and are never simulated.
+- If a simulation fails, return NaN. It is ranked behind every successful one.
+- The same `seed`, 0 included, gives the same run, and NumPy's global random
+  state is left as it was. This does not hold for fits running in several
+  threads of one process; use processes instead.
 
 CMA-ES finds a local optimum. For an objective with many, run it from several
 starting points and keep the best:
@@ -66,7 +73,10 @@ best = min(fits, key=lambda f: f.value)
 
 ## Run simulations in parallel
 
-`BankCMA` hands out one batch at a time, and you run it however you like:
+`BankCMA` hands out one batch at a time, and you run it however you like. Each row
+has every parameter of the bank, fixed and derived ones included. In a script, keep
+other top-level work, such as the `minimize` call above, under the `__main__` guard
+too:
 
 ```python
 from concurrent.futures import ProcessPoolExecutor
@@ -87,20 +97,30 @@ Set `popsize` to at least the number of workers. A batch can be shorter than
 Always call `tell`, with one value per row. If results come back out of order,
 pass a `pandas.Series` with the batch's index.
 
-A `BankCMA` can be pickled to resume a long run, provided the bank can be:
-write constraints as strings, not lambdas.
+To resume a long run, pickle the `BankCMA`, before or after `tell`:
+
+```python
+import pickle
+
+saved = pickle.dumps(opt)   # write this to a file after each tell()
+opt = pickle.loads(saved)   # later: continue the same loop
+```
+
+The bank must be picklable, so write its constraints as strings, not lambdas.
 
 ## Constraints
 
 | `constraints=` | What happens | Use it when |
 |---|---|---|
 | `"penalty"` (default) | Sets that break a constraint are never simulated. CMA-ES ranks them last, the closest to a feasible set first. | Almost always. |
-| `"cma_constrained"` | Every set is simulated. pycma's augmented Lagrangian (as in `cma.fmin_con2`) learns how strongly to penalize violations. | The simulator can run infeasible sets and the best fit lies on a constraint. |
+| `"cma_constrained"` | Every set is simulated. pycma's augmented Lagrangian (as in `cma.fmin_con2`) learns how strongly to penalize violations. | The simulator can run infeasible sets, and the default makes slow progress along a constraint. |
 
 A bank's constraints only answer yes or no, which tells the augmented
 Lagrangian little. Pass `constraint_fn` to say by how much each one is broken,
 especially when there is more than one. Return one number per constraint, at
-most 0 when it holds:
+most 0 when it holds. The numbers replace the bank's yes/no answers in the
+penalty, so cover every constraint; their order does not matter. A set still has
+to pass the bank's own constraints to count as feasible.
 
 ```python
 minimize(

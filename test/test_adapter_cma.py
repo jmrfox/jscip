@@ -380,7 +380,13 @@ def test_pickle_resumes_the_same_run(mode):
     for _ in range(3):
         opt.tell([log_error(r) for _, r in opt.ask().iterrows()])
     again = pickle.loads(pickle.dumps(opt))
-    pd.testing.assert_frame_equal(opt.ask(), again.ask())
+    batch = opt.ask()
+    pd.testing.assert_frame_equal(batch, again.ask())
+    waiting = pickle.loads(pickle.dumps(opt))  # saved while simulations run
+    values = [log_error(r) for _, r in batch.iterrows()]
+    opt.tell(values)
+    waiting.tell(values)
+    pd.testing.assert_frame_equal(opt.ask(), waiting.ask())
 
 
 def test_missing_library_names_the_extra(monkeypatch):
