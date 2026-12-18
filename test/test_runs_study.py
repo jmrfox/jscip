@@ -1,8 +1,10 @@
 """Study: a folder that keeps evaluated parameter sets with their outputs."""
 
 import json
+import os
 import pickle
 import threading
+import time
 from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
@@ -82,7 +84,7 @@ def test_rows_come_back_with_parameters_and_outputs(bank, path):
     assert list(df["status"]) == ["ok"] * 4
     assert df["error"].isna().all()
     assert df["run_id"].nunique() == 1
-    assert list(df["row"]) == [0, 1, 2, 3]
+    assert df["row"].isna().all()  # no row= given
 
 
 def test_columns_come_in_a_fixed_order(bank, path):
@@ -233,12 +235,19 @@ def test_without_a_record_the_study_captures_one(bank, path):
     assert set(study.to_dataframe()["run_id"]) == {record.run_id}
 
 
-def test_rows_of_one_run_are_numbered_in_order(bank, path):
-    record = RunRecord.capture()
-    with Study(path, bank) as study:
-        study.add(bank.sample(2, seed=0), [{}] * 2, record=record)
-        study.add(bank.sample(seed=1), {}, record=record)
-    assert list(study.to_dataframe()["row"]) == [0, 1, 2]
+def test_row_is_empty_unless_given_so_copies_never_clash(bank, path):
+    """Pickled copies must not each count 0, 1, ... under one run id."""
+    study = Study(path, bank)
+    copies = [pickle.loads(pickle.dumps(study)) for _ in range(2)]
+    for copy in copies:
+        with copy:
+            copy.add(bank.sample(2, seed=0), [{}] * 2)
+            copy.add(bank.sample(seed=1), {}, row=7)
+    df = Study(path).to_dataframe()
+    assert df["run_id"].nunique() == 1
+    assert df["row"].isna().sum() == 4
+    assert list(df["row"].dropna()) == [7, 7]
+    assert str(df["row"].dtype) == "Int64"
 
 
 def test_the_row_index_can_be_given(bank, path):
@@ -459,3 +468,166 @@ def test_a_pickled_study_starts_with_an_empty_buffer(bank, path):
     copy = pickle.loads(pickle.dumps(study))
     assert len(copy.to_dataframe()) == 0
     assert len(study.to_dataframe()) == 1
+
+
+# ------------------------------------------------- review fixes (PR #10)
+
+
+def test_an_output_arrow_cannot_store_is_refused_and_the_buffer_survives(bank, path):
+    study = Study(path, bank, flush_every=3)
+    study.add(bank.sample(seed=0), {"x": 1.0})
+    with pytest.raises(ValueError, match="'x'"):
+        study.add(bank.sample(seed=1), {"x": {1: object()}})
+    study.add(bank.sample(seed=2), {"x": 2.0})
+    study.add(bank.sample(seed=3), {"x": 3.0})  # third buffered row: flushes
+    assert list(Study(path).to_dataframe()["x"]) == [1.0, 2.0, 3.0]
+
+
+def test_types_that_change_between_adds_are_still_written(bank, path):
+    """A number when the model works, a message when it doesn't."""
+    with Study(path, bank, flush_every=10) as study:
+        study.add(bank.sample(seed=0), {"spike_time": 0.012})
+        study.add(bank.sample(seed=1), {"spike_time": "no spike"})
+        study.add(bank.sample(seed=2), {"spike_time": 0.015})
+    assert list(Study(path).to_dataframe()["spike_time"]) == [
+        0.012,
+        "no spike",
+        0.015,
+    ]
+
+
+def test_files_whose_columns_and_types_differ_are_read_together(bank, path):
+    with Study(path, bank, flush_every=1) as study:
+        study.add(bank.sample(seed=0), {"a": 1.0, "trace": np.zeros(3)})
+        study.add(bank.sample(seed=1), {"a": "text"})
+        study.add(bank.sample(seed=2), {"b": 2})
+    df = Study(path).to_dataframe()
+    assert list(df["a"].iloc[:2]) == [1.0, "text"] and pd.isna(df["a"].iloc[2])
+    assert df["b"].iloc[2] == 2 and pd.isna(df["b"].iloc[0])
+    np.testing.assert_array_equal(df["trace"].iloc[0], np.zeros(3))
+
+
+def test_the_study_reads_back_its_own_flat_vector_columns(bank, path):
+    design = bank.sample(4, seed=0)
+    with Study(path, bank) as study:
+        study.add(design.iloc[:2], [{}] * 2)
+    df = study.to_dataframe()
+    assert list(study.done(df)) == [True, True]
+    assert list(study.done(bank.sample(4, seed=0))) == [True, True, False, False]
+    # Rows of a study can be added to another study as they are.
+    with Study(path.parent / "copy", bank) as other:
+        other.add(df, [{}] * 2)
+    again = other.to_dataframe()
+    np.testing.assert_array_equal(again["g_dend[1]"], df["g_dend[1]"])
+    assert list(again["tau_m"]) == list(df["tau_m"])
+
+
+def test_a_set_that_breaks_a_constraint_can_be_recorded_as_failed(path):
+    bank = neuron_bank()
+    bank.add_constraint("tau_m < 0.02")
+    slow = pd.DataFrame(
+        {"g_leak": [1e-9], "g_dend": [np.array([1e-9, 1e-9])], "n_spines": [2]}
+    )
+    with Study(path, bank) as study:
+        study.add(slow, None, status="failed", error="violates tau_m < 0.02")
+    df = study.to_dataframe()
+    assert df["status"].iloc[0] == "failed"
+    assert df["tau_m"].iloc[0] == pytest.approx(0.1)
+
+
+def test_merge_into_a_source_flushes_its_buffer(bank, tmp_path):
+    a = Study(tmp_path / "a", bank, flush_every=100)
+    a.add(bank.sample(2, seed=0), [{}] * 2)
+    with Study(tmp_path / "b", bank) as b:
+        b.add(bank.sample(seed=1), {})
+    merged = Study.merge(a, b, into=tmp_path / "a")
+    assert len(merged.to_dataframe()) == 3
+    assert len(Study(tmp_path / "a").to_dataframe()) == 3
+
+
+def test_merge_checks_every_bank_before_creating_anything(bank, tmp_path):
+    other = neuron_bank()
+    other.parameters["C_m"] = IndependentScalarParameter(2e-10)
+    Study(tmp_path / "a", bank)
+    Study(tmp_path / "b", other)
+    with pytest.raises(ValueError, match="allow_bank_change"):
+        Study.merge(tmp_path / "a", tmp_path / "b", into=tmp_path / "all")
+    assert not (tmp_path / "all").exists()
+
+
+def test_leftover_temporary_files_of_a_crash_are_removed(bank, path):
+    Study(path, bank)
+    stale = path / "rows" / ".x.parquet.abc.tmp"
+    stale.write_bytes(b"half a file")
+    old = time.time() - 2 * 3600
+    os.utime(stale, (old, old))
+    fresh = path / "rows" / ".y.parquet.def.tmp"
+    fresh.write_bytes(b"being written")
+    Study(path, bank)
+    assert not stale.exists() and fresh.exists()
+
+
+def test_an_empty_study_has_one_column_per_vector_element(path):
+    bank = neuron_bank()
+
+    def fails_at_defaults(ps):
+        raise ValueError("needs a simulation")
+
+    bank.add_parameter("bad", DerivedScalarParameter(fails_at_defaults))
+    df = Study(path, bank).to_dataframe()
+    assert {"g_dend[0]", "g_dend[1]"} <= set(df.columns)
+    assert "g_dend" not in df.columns
+
+
+def callable_bank():
+    bank = neuron_bank()
+    bank.add_parameter(
+        "g_total", DerivedScalarParameter(lambda ps: ps["g_leak"] + ps["g_dend"].sum())
+    )
+    return bank
+
+
+def test_opening_a_bank_that_lost_its_callables_warns_and_refuses_writes(path):
+    bank = callable_bank()
+    with Study(path, bank) as study:
+        study.add(bank.sample(seed=0), {})
+    with pytest.warns(UserWarning, match="g_total"):
+        reader = Study(path)
+    assert len(reader.to_dataframe()) == 1  # reading is fine
+    assert list(reader.done(bank.sample(seed=0))) == [True]
+    with pytest.raises(ValueError, match=r"Study\(path, bank\)"):
+        reader.add(bank.sample(seed=1), {})
+    with Study(path, callable_bank()) as writer:  # passing the bank works
+        writer.add(bank.sample(seed=1), {})
+    assert Study(path, bank).to_dataframe()["g_total"].notna().all()
+
+
+def test_resuming_10k_rows_is_fast(bank, path):
+    """Regression: reading many files and matching sets used to take minutes."""
+    design = bank.sample(20_000, seed=0)
+    record = RunRecord.capture()
+    with Study(path, bank, flush_every=50) as study:  # 200 files
+        for chunk in np.array_split(np.arange(10_000), 200):
+            study.add(design.iloc[chunk], None, record=record)
+    study = Study(path, bank)
+    start = time.perf_counter()
+    mask = study.done(design)
+    elapsed = time.perf_counter() - start
+    assert mask[:10_000].all() and not mask[10_000:].any()
+    assert elapsed < 5, f"done() took {elapsed:.1f} s"
+    start = time.perf_counter()
+    df = study.to_dataframe()
+    assert len(df) == 10_000
+    assert time.perf_counter() - start < 5
+    # The study's own (flat) rows read back as done, too.
+    assert study.done(df).all()
+
+
+def test_rtol_zero_asks_for_exact_values(bank, path):
+    design = bank.sample(2, seed=0)
+    with Study(path, bank) as study:
+        study.add(design.iloc[[0]], {})
+    nudged = design.copy()
+    nudged["g_leak"] *= 1 + 1e-13
+    assert list(study.done(design, rtol=0)) == [True, False]
+    assert list(study.done(nudged, rtol=0)) == [False, False]

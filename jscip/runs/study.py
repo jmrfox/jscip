@@ -20,7 +20,8 @@ import shutil
 import threading
 import time
 import uuid
-from collections.abc import Sequence
+import warnings
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,7 @@ import pandas as pd
 from .._install import install_hint
 from ..bank import ParameterBank
 from ..parameter_set import ParameterSet
+from ..parameters import IndependentVectorParameter
 from .record import RunRecord, bank_dict
 
 #: Columns every row has, besides the bank's and the outputs.
@@ -38,7 +40,10 @@ LEAD = ("run_id", "row")
 TAIL = ("status", "error", "wall_time")
 STATUSES = ("ok", "failed")
 FORMAT = "jscip.Study"
-_DONE_CHUNK = 4_000_000  # elements compared at once in ``done``
+#: Temporary files older than this are left over from a crash; removed.
+STALE_TMP_SECONDS = 3600.0
+#: ``done`` buckets values by log|x| in bins this many times ``rtol`` wide.
+_BIN_RTOLS = 1024
 
 
 def _arrow() -> tuple[Any, Any]:
@@ -106,6 +111,123 @@ def _cell(value: Any) -> Any:
     return value
 
 
+def _callables_left_out(bank: ParameterBank, saved: dict[str, Any]) -> list[str]:
+    """Names of what ``bank_dict`` dropped: derived callables and constraints."""
+    lost = [n for n in bank.names if n not in saved.get("parameters", {})]
+    n_lost = len(bank.constraints) - len(saved.get("constraints", []))
+    if n_lost > 0:
+        lost.append(f"{n_lost} constraint(s)")
+    return lost
+
+
+def _remove_stale_tmp(folder: Path) -> None:
+    """Delete temporary files a crashed writer left behind."""
+    cutoff = time.time() - STALE_TMP_SECONDS
+    for f in folder.glob(".*.tmp"):
+        try:
+            if f.stat().st_mtime < cutoff:
+                f.unlink()
+        except OSError:  # another process removed or holds it
+            pass
+
+
+def _read_parquet(path: Path, columns: list[str] | None) -> Any:
+    """One rows file as an Arrow table; only the ``columns`` it has."""
+    _, pq = _arrow()
+    pf = pq.ParquetFile(str(path))
+    try:
+        if columns is not None:
+            names = set(pf.schema_arrow.names)
+            columns = [c for c in columns if c in names]
+        return pf.read(columns=columns)
+    finally:
+        pf.close()
+
+
+def _tables_to_frame(tables: list[Any]) -> list[pd.DataFrame]:
+    """Arrow tables as frames: one conversion when their schemas agree."""
+    pa, _ = _arrow()
+    if not tables:
+        return []
+    try:
+        merged = pa.concat_tables(tables, promote_options="permissive")
+    except (pa.ArrowException, TypeError, ValueError):
+        return [table.to_pandas() for table in tables]  # types drifted
+    return [merged.to_pandas()]
+
+
+def _keys(x: np.ndarray, width: float) -> tuple[np.ndarray, np.ndarray]:
+    """Bin of each value by sign and log|x|, and its place in the bin (0..1)."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        pos = np.log(np.abs(x)) / width
+    zero = x == 0
+    pos[zero] = 0.0
+    k = np.floor(pos)
+    keys = (np.sign(x) * (k + 2.0**51)).astype(np.int64)
+    keys[zero] = 0
+    return keys, pos - k
+
+
+def _match(query: np.ndarray, stored: np.ndarray, rtol: float) -> np.ndarray:
+    """For each query row, whether some stored row equals it within ``rtol``.
+
+    Values are binned by sign and log|x| in bins much wider than ``rtol``, so
+    each query is checked only against the stored rows of its bin (and of
+    the next bin, for a value close to a bin edge): about O(n + m) instead
+    of comparing every pair.
+    """
+    mask = np.zeros(len(query), dtype=bool)
+    finite_q: np.ndarray = np.isfinite(query).all(axis=1)
+    stored = stored[np.isfinite(stored).all(axis=1)]
+    if not len(stored) or not finite_q.any():
+        return mask
+    if rtol <= 0:
+        seen = {r.tobytes() for r in stored}
+        exact = np.array([q.tobytes() in seen for q in query], dtype=bool)
+        result: np.ndarray = exact & finite_q
+        return result
+    width = _BIN_RTOLS * rtol
+    edge = 2 * rtol / width  # how close to a bin edge a match may cross it
+    skeys, _ = _keys(stored, width)
+    bins: dict[bytes, list[int]] = {}
+    for i, key in enumerate(skeys):
+        bins.setdefault(key.tobytes(), []).append(i)
+    qkeys, frac = _keys(query, width)
+
+    def close(q: np.ndarray, s: np.ndarray) -> np.ndarray:
+        ok = np.abs(s - q) <= rtol * np.maximum(np.abs(s), np.abs(q))
+        return np.asarray(ok.all(axis=-1))
+
+    # Fast path: the first stored row of each query's own bin.
+    found = [bins.get(k.tobytes()) for k in qkeys]
+    first = np.array([f[0] if f else -1 for f in found])
+    hit = (first >= 0) & finite_q
+    mask[hit] = close(query[hit], stored[first[hit]])
+    # Slow path: crowded bins, and values near a bin edge.
+    crowded = np.array([f is not None and len(f) > 1 for f in found], dtype=bool)
+    near = ((frac < edge) | (frac > 1 - edge)) & (qkeys != 0)
+    for j in np.flatnonzero(~mask & finite_q & (crowded | near.any(axis=1))):
+        q, key = query[j], qkeys[j]
+        step = np.sign(key)  # one bin up in |x| moves the key away from 0
+        options = [(d, -step[d]) for d in np.flatnonzero(near[j] & (frac[j] < edge))]
+        options += [
+            (d, step[d]) for d in np.flatnonzero(near[j] & (frac[j] > 1 - edge))
+        ]
+        if len(options) > 6:  # too many neighbour bins: compare with all
+            mask[j] = bool(close(q, stored).any())
+            continue
+        for bits in range(1 << len(options)):
+            probe = key.copy()
+            for b, (d, delta) in enumerate(options):
+                if bits >> b & 1:
+                    probe[d] += delta
+            rows = bins.get(probe.tobytes())
+            if rows and close(q, stored[rows]).any():
+                mask[j] = True
+                break
+    return mask
+
+
 class Study:
     """A folder that keeps every evaluated parameter set with its outputs.
 
@@ -114,22 +236,28 @@ class Study:
     the model (numbers as columns, arrays such as voltage traces as list
     columns), a ``status`` (``"ok"`` or ``"failed"``), the ``error`` text,
     the ``wall_time`` in seconds, the ``run_id`` of the :class:`RunRecord`
-    that produced it and its ``row`` index in that run.
+    that produced it and its ``row``: the set's index in its run's design,
+    when ``add`` is given ``row=``, else empty (``<NA>``). ``(run_id, row)``
+    identifies a row only when every writer of the run passes ``row=``.
 
     Rows are buffered and written to a new Parquet file by :meth:`flush`,
     which runs every ``flush_every`` rows, ``flush_seconds`` after the first
     unwritten row, and when a ``with`` block ends (even by an exception).
 
     Several writers can add to one study at once. Threads can share one
-    ``Study``. Each process should own its own: open ``Study(path)`` in the
-    worker, or send it a pickled ``Study``, which arrives with an empty
-    buffer and keeps the sender's run. Writers never share a file.
+    ``Study``. Each process should own its own: send it a pickled ``Study``,
+    which arrives with an empty buffer and keeps the sender's run, or open
+    ``Study(path, bank)`` in the worker and pass the same ``record=``.
+    Writers never share a file.
 
     Args:
         path: The study's folder. It is created if needed.
         bank: The bank the parameter sets come from. Needed to create a
             study; when opening one it may be left out, and the saved bank
-            is loaded (without any Python callables it had).
+            is loaded. Python callables (functions used as derived
+            parameters or constraints) cannot be saved: if the bank had
+            any, opening without it warns, and the study can be read but
+            not added to.
         allow_bank_change: Opening a study with a bank that differs from the
             saved one raises ``ValueError``, so results of two different
             models are not mixed by mistake. Pass True to switch the study
@@ -138,7 +266,8 @@ class Study:
         flush_every: Write the buffered rows once this many are waiting.
             Use 1 when each evaluation is slow, so a crash loses nothing.
         flush_seconds: Also write them once the oldest has waited this long
-            (checked when rows are added). None turns this off.
+            (checked only when rows are added, not while your code is
+            busy elsewhere). None turns this off.
 
     Example::
 
@@ -159,6 +288,7 @@ class Study:
         flush_seconds: float | None = 60.0,
     ) -> None:
         _arrow()
+        self._read_only: str | None = None
         if not isinstance(flush_every, int) or flush_every < 1:
             raise ValueError("flush_every must be a positive integer.")
         self._path = Path(path)
@@ -175,7 +305,6 @@ class Study:
         self._oldest: float | None = None
         self._record: RunRecord | None = None
         self._saved_runs: set[str] = set()
-        self._next_row: dict[str, int] = {}
 
     # ----------------------------------------------------------- opening
 
@@ -190,6 +319,7 @@ class Study:
 
             for sub in ("rows", "runs"):
                 (self._path / sub).mkdir(parents=True, exist_ok=True)
+            saved = bank_dict(bank)
             _write_json(
                 meta_path,
                 {
@@ -197,14 +327,31 @@ class Study:
                     "version": 1,
                     "jscip": __version__,
                     "created_at": datetime.now(UTC).isoformat(),
-                    "bank": bank_dict(bank),
+                    "bank": saved,
+                    "callables_left_out": _callables_left_out(bank, saved),
                 },
             )
             return bank
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         for sub in ("rows", "runs"):
             (self._path / sub).mkdir(exist_ok=True)
+            _remove_stale_tmp(self._path / sub)
+        _remove_stale_tmp(self._path)
         if bank is None:
+            lost = meta.get("callables_left_out") or []
+            if lost:
+                self._read_only = (
+                    f"{self._path} was saved from a bank with Python callables "
+                    f"({', '.join(lost)}), which cannot be saved. Open it with "
+                    "Study(path, bank) to add rows."
+                )
+                warnings.warn(
+                    f"Study {self._path}: the saved bank lacks its Python "
+                    f"callables ({', '.join(lost)}); pass your bank, "
+                    "Study(path, bank), to add rows or compute them.",
+                    UserWarning,
+                    stacklevel=3,
+                )
             return ParameterBank.from_dict(meta["bank"])
         new = bank_dict(bank)
         if _normal(new) != _normal(meta["bank"]):
@@ -217,6 +364,7 @@ class Study:
                 )
             meta.setdefault("previous_banks", []).append(meta["bank"])
             meta["bank"] = new
+            meta["callables_left_out"] = _callables_left_out(bank, new)
             _write_json(meta_path, meta)
         return bank
 
@@ -229,6 +377,10 @@ class Study:
             defaults = {}
         out: list[str] = []
         for name in bank.names:
+            param = bank.parameters[name]
+            if isinstance(param, IndependentVectorParameter):
+                out.extend(f"{name}[{i}]" for i in range(param.size))
+                continue
             value = defaults.get(name) if name in defaults else None
             if value is not None and np.ndim(value) >= 1:
                 out.extend(f"{name}[{i}]" for i in range(np.size(value)))
@@ -276,9 +428,23 @@ class Study:
             self._record = RunRecord.capture(bank=self._bank)
         return self._record
 
+    def _unflatten(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Join ``g[0]``, ``g[1]``... columns (a study's layout) into ``g``."""
+        df = df.reset_index(drop=True)
+        for name in self._bank.names:
+            if name in df.columns or f"{name}[0]" not in df.columns:
+                continue
+            flat = list(_flat_names(name, df.columns))
+            values = df[flat].to_numpy()
+            df = df.drop(columns=flat)
+            df[name] = pd.Series(list(values), index=df.index, dtype=object)
+        return df
+
     def _param_frame(self, params: Any) -> pd.DataFrame:
         """Full parameter sets, flat: given values kept, the rest computed."""
         params = _as_sets(params)
+        if isinstance(params, pd.DataFrame):
+            params = self._unflatten(params)
         if isinstance(params, ParameterSet):
             given = pd.DataFrame([params.to_dict()])
         elif isinstance(params, list):
@@ -356,9 +522,18 @@ class Study:
             status: ``"ok"`` or ``"failed"``, for all rows or one per row.
             error: The error text of a failed evaluation.
             wall_time: Seconds the evaluation took.
-            row: Index of each set in its run, such as its position in the
-                design. Defaults to counting this writer's rows of the run.
+            row: Index of each set in its run's design. Pass it whenever
+                you know it, such as the design index: only
+                then does ``(run_id, row)`` identify a row. Left empty
+                (``<NA>``) when not given.
+
+        Raises:
+            ValueError: An input is malformed, an output has a column's
+                name or cannot be stored (nothing is added then), or the
+                study was opened without the Python callables of its bank.
         """
+        if self._read_only:
+            raise ValueError(self._read_only)
         frame = self._param_frame(params)
         n = len(frame)
         statuses = _broadcast(status, n, "statuses")
@@ -369,26 +544,25 @@ class Study:
         times = _broadcast(wall_time, n, "wall times")
         taken = {*LEAD, *TAIL, *self._bank.names, *frame.columns}
         out = self._output_frame(outputs, n, taken)
+        rows = pd.array(
+            [None] * n
+            if row is None
+            else [int(r) for r in _broadcast(row, n, "row indices")],
+            dtype="Int64",
+        )
+        tail = pd.DataFrame(
+            {
+                "status": statuses,
+                "error": pd.Series(errors, dtype=object),
+                "wall_time": pd.Series(times, dtype=float),
+            }
+        )
         with self._lock:
             record = record or self._default_record()
-            self._save_record(record)
-            if row is None:
-                start = self._next_row.get(record.run_id, 0)
-                rows = list(range(start, start + n))
-            else:
-                rows = [int(r) for r in _broadcast(row, n, "row indices")]
-            self._next_row[record.run_id] = max(
-                self._next_row.get(record.run_id, 0), max(rows, default=-1) + 1
-            )
             lead = pd.DataFrame({"run_id": [record.run_id] * n, "row": rows})
-            tail = pd.DataFrame(
-                {
-                    "status": statuses,
-                    "error": pd.Series(errors, dtype=object),
-                    "wall_time": pd.Series(times, dtype=float),
-                }
-            )
             batch = pd.concat([lead, frame, out, tail], axis=1)
+            _check_storable(batch, out.columns)
+            self._save_record(record)
             self._buffer.append(batch)
             self._buffered_rows += n
             if self._oldest is None:
@@ -417,12 +591,21 @@ class Study:
         if not self._buffer:
             return
         pa, pq = _arrow()
-        frame = _concat(self._buffer)
-        table = pa.Table.from_pandas(frame, preserve_index=False)
-        name = f"{time.time_ns():020d}-{os.getpid()}-{uuid.uuid4().hex[:8]}.parquet"
-        _write_atomic(
-            self._path / "rows" / name, lambda p: pq.write_table(table, str(p))
-        )
+        try:
+            tables = [pa.Table.from_pandas(_concat(self._buffer), preserve_index=False)]
+        except (pa.ArrowException, TypeError, ValueError):
+            # The batches don't share column types (a number in one, text in
+            # another): each one converted on its own in ``add``, so write
+            # each to its own file.
+            tables = [
+                pa.Table.from_pandas(b, preserve_index=False) for b in self._buffer
+            ]
+        for table in tables:
+            name = f"{time.time_ns():020d}-{os.getpid()}-{uuid.uuid4().hex[:8]}.parquet"
+            _write_atomic(
+                self._path / "rows" / name,
+                lambda p, table=table: pq.write_table(table, str(p)),
+            )
         self._buffer = []
         self._buffered_rows = 0
         self._oldest = None
@@ -440,17 +623,25 @@ class Study:
         are not. Columns: ``run_id``, ``row``, the bank's columns, the
         outputs, then ``status``, ``error`` and ``wall_time``.
         """
-        _, pq = _arrow()
-        frames = [pq.read_table(str(f)).to_pandas() for f in self._row_files()]
-        with self._lock:
-            frames.extend(b.copy() for b in self._buffer)
-        if not frames:
+        df = self._read()
+        if df is None:
             return pd.DataFrame(columns=[*LEAD, *self._param_columns, *TAIL])
-        df = _concat(frames)
         front = [*LEAD, *(c for c in self._param_columns if c in df.columns)]
         back = [c for c in TAIL if c in df.columns]
         middle = [c for c in df.columns if c not in front and c not in back]
-        return df[front + middle + back]
+        df = df[front + middle + back]
+        df["row"] = df["row"].astype("Int64")
+        return df
+
+    def _read(self, columns: list[str] | None = None) -> pd.DataFrame | None:
+        """Rows on disk and in the buffer, or None when there are none."""
+        frames = _tables_to_frame(
+            [_read_parquet(f, columns) for f in self._row_files()]
+        )
+        with self._lock:
+            for b in self._buffer:
+                frames.append(b.reindex(columns=columns) if columns else b.copy())
+        return _concat(frames) if frames else None
 
     def runs(self) -> list[RunRecord]:
         """The study's run records, in the order the runs started."""
@@ -468,8 +659,10 @@ class Study:
         compared relative to their size, not to zero.
 
         Args:
-            params: A ``ParameterSet``, a list of them, a ``DataFrame`` or an
-                array of sampled values.
+            params: A ``ParameterSet``, a list of them, a ``DataFrame`` (with
+                vector parameters as arrays, or flat ``g[0]``, ``g[1]``...
+                columns as a study stores them) or an array of sampled
+                values.
             include_failed: Count failed evaluations as done, so they are
                 not tried again. By default only ``"ok"`` rows count.
             rtol: Relative tolerance of each value.
@@ -478,25 +671,20 @@ class Study:
             A boolean array with one entry per set: ``design[~study.done(design)]``
             is what is left to run.
         """
-        query = np.atleast_2d(self._bank.to_array(_as_sets(params))).astype(float)
-        df = self.to_dataframe()
+        names = self._bank.dim_names
+        params = _as_sets(params)
+        if isinstance(params, pd.DataFrame) and set(names) <= set(params.columns):
+            query = params[names].to_numpy(dtype=float)  # a study's own layout
+        else:
+            if isinstance(params, pd.DataFrame):
+                params = self._unflatten(params)
+            query = np.atleast_2d(self._bank.to_array(params)).astype(float)
+        df = self._read(["status", *names])
+        if df is None:
+            return np.zeros(len(query), dtype=bool)
         keep = df["status"].isin(STATUSES if include_failed else ["ok"])
-        stored = (
-            df.loc[keep].reindex(columns=self._bank.dim_names).to_numpy(dtype=float)
-        )
-        seen = {tuple(r) for r in stored}
-        mask = np.array([tuple(q) in seen for q in query], dtype=bool)
-        todo = np.flatnonzero(~mask)
-        if len(stored) and len(todo):
-            step = max(1, _DONE_CHUNK // max(1, stored.size))
-            for start in range(0, len(todo), step):
-                idx = todo[start : start + step]
-                q = query[idx][:, None, :]
-                close = np.abs(q - stored) <= rtol * np.maximum(
-                    np.abs(q), np.abs(stored)
-                )
-                mask[idx] = close.all(axis=2).any(axis=1)
-        return mask
+        stored = df.loc[keep].reindex(columns=names).to_numpy(dtype=float)
+        return _match(query, stored, rtol)
 
     # ------------------------------------------------------------ merging
 
@@ -527,6 +715,15 @@ class Study:
         if not sources:
             raise ValueError("Give at least one study to merge.")
         target = Path(into)
+        banks = [_normal(bank_dict(s.bank)) for s in sources]
+        meta = target / "study.json"
+        if meta.exists():
+            banks.append(json.loads(meta.read_text(encoding="utf-8"))["bank"])
+        if not allow_bank_change and any(b != banks[0] for b in banks):
+            raise ValueError(
+                "The studies have different banks; pass allow_bank_change=True "
+                "to merge them anyway."
+            )
         for src in sources:
             src.flush()
             Study(target, src.bank, allow_bank_change=allow_bank_change)
@@ -539,6 +736,32 @@ class Study:
                     if not dest.exists():
                         _write_atomic(dest, lambda p, f=f: shutil.copyfile(f, p))
         return cls(target)
+
+
+def _flat_names(name: str, columns: Any) -> Iterator[str]:
+    """``name[0]``, ``name[1]``, ... as far as they are in ``columns``."""
+    i = 0
+    while f"{name}[{i}]" in columns:
+        yield f"{name}[{i}]"
+        i += 1
+
+
+def _check_storable(batch: pd.DataFrame, outputs: Any) -> None:
+    """Raise ValueError naming the output Arrow cannot store, if any."""
+    pa, _ = _arrow()
+    try:
+        pa.Table.from_pandas(batch, preserve_index=False)
+    except (pa.ArrowException, TypeError, ValueError) as e:
+        for col in outputs:
+            try:
+                pa.Table.from_pandas(batch[[col]], preserve_index=False)
+            except (pa.ArrowException, TypeError, ValueError):
+                raise ValueError(
+                    f"Output {col!r} cannot be stored in a Parquet file: {e}. "
+                    "Use numbers, strings, bools, arrays, or lists and dicts "
+                    "of them. Nothing was added."
+                ) from e
+        raise ValueError(f"These rows cannot be stored: {e}") from e
 
 
 def _concat(frames: list[pd.DataFrame]) -> pd.DataFrame:

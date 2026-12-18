@@ -15,8 +15,10 @@
   `study.done(design)` resumes a run after a crash, `to_dataframe()` loads
   everything, `runs()` lists the records and `Study.merge` combines studies
   from several machines. Opening a study with a different bank raises
-  unless `allow_bank_change=True`. New guide page: "Recording runs and
-  results".
+  unless `allow_bank_change=True`; opening one whose bank had Python
+  callables without passing the bank warns and is read-only. `row` holds
+  the set's index in its run's design when `add(row=...)` is given. New
+  guide page: "Recording runs and results".
 
 ## 0.3.0 (2026-12-17)
 

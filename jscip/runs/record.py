@@ -48,13 +48,18 @@ def _git(path: Path, *args: str) -> str | None:
     return done.stdout if done.returncode == 0 else None
 
 
-def _git_state(path: Path) -> tuple[str | None, bool | None]:
-    """Commit and dirty flag of the repository holding ``path``."""
+def _git_state(path: Path) -> tuple[str | None, bool | None, bool | None]:
+    """Commit, dirty flag and untracked flag of the repository at ``path``."""
     head = _git(path, "rev-parse", "HEAD")
     if head is None:
-        return None, None
-    status = _git(path, "status", "--porcelain", "--untracked-files=no")
-    return head.strip(), None if status is None else bool(status.strip())
+        return None, None, None
+    status = _git(path, "status", "--porcelain")
+    if status is None:
+        return head.strip(), None, None
+    lines = [line for line in status.splitlines() if line.strip()]
+    untracked = any(line.startswith("??") for line in lines)
+    dirty = any(not line.startswith("??") for line in lines)
+    return head.strip(), dirty, untracked
 
 
 def bank_dict(bank: ParameterBank) -> dict[str, Any]:
@@ -83,10 +88,16 @@ class RunRecord:
             when the folder is not in a git repository (or git is missing).
         git_dirty: Whether tracked files had uncommitted changes; None when
             there is no commit.
+        git_untracked: Whether the repository had files git does not track
+            (and does not ignore), such as a new fitting script that the
+            commit alone cannot reproduce; None when there is no commit.
         bank: The bank as :meth:`~jscip.ParameterBank.to_dict` gives it, or
             None. Python callables (functions as constraints or derived
             parameters) cannot be saved and are left out.
         tags: Free-form, JSON-compatible notes, such as the cell or protocol.
+
+    Records compare equal when every field is equal, and hash by ``run_id``,
+    so they can be dict keys and set members.
     """
 
     run_id: str
@@ -98,6 +109,7 @@ class RunRecord:
     packages: dict[str, str | None] = field(default_factory=dict)
     git_commit: str | None = None
     git_dirty: bool | None = None
+    git_untracked: bool | None = None
     bank: dict[str, Any] | None = None
     tags: dict[str, Any] = field(default_factory=dict)
 
@@ -118,11 +130,23 @@ class RunRecord:
             repo: A folder in the git repository of the code being run.
                 Defaults to the current working directory. A folder outside
                 any repository gives ``git_commit=None``; this never raises.
-            tags: Free-form notes; must be JSON-compatible.
+            tags: Free-form notes. They must be JSON-compatible (plain
+                numbers, strings, lists and dicts); anything else raises
+                ``ValueError`` here rather than when the record is saved.
             packages: More distributions to record the version of, such as
                 ``["optuna"]`` or ``["neuron"]``.
         """
-        commit, dirty = _git_state(Path.cwd() if repo is None else Path(repo))
+        tags = dict(tags) if tags else {}
+        try:
+            json.dumps(tags)
+        except (TypeError, ValueError) as e:
+            raise ValueError(
+                f"tags must be JSON-compatible (plain numbers, strings, lists, "
+                f"dicts): {e}"
+            ) from e
+        commit, dirty, untracked = _git_state(
+            Path.cwd() if repo is None else Path(repo)
+        )
         names = dict.fromkeys([*CORE_PACKAGES, *packages])
         return cls(
             run_id=str(uuid.uuid4()),
@@ -134,9 +158,13 @@ class RunRecord:
             packages={name: _package_version(name) for name in names},
             git_commit=commit,
             git_dirty=dirty,
+            git_untracked=untracked,
             bank=None if bank is None else bank_dict(bank),
-            tags=dict(tags) if tags else {},
+            tags=tags,
         )
+
+    def __hash__(self) -> int:
+        return hash(self.run_id)
 
     def to_dict(self) -> dict[str, Any]:
         """The record as a JSON-compatible dict."""

@@ -141,3 +141,25 @@ def test_records_work_without_pyarrow_and_a_study_says_how_to_get_it(
     assert RunRecord.capture(bank=bank).bank == bank.to_dict()
     with pytest.raises(ImportError, match=r"jscip\[store\]"):
         Study(tmp_path / "study", bank)
+
+
+def test_untracked_files_are_recorded_apart_from_dirty(repo):
+    (repo / "fit.py").write_text("print('new script')\n")
+    record = RunRecord.capture(repo=repo)
+    assert record.git_dirty is False
+    assert record.git_untracked is True
+    assert RunRecord.capture(repo=repo.parent).git_untracked is None
+
+
+def test_a_clean_repo_has_no_untracked_files(repo):
+    assert RunRecord.capture(repo=repo).git_untracked is False
+
+
+def test_records_hash_by_run_id():
+    record = RunRecord.capture(tags={"cell": "CA1"})
+    assert {record: 1}[RunRecord.from_dict(record.to_dict())] == 1
+
+
+def test_tags_must_be_json_compatible():
+    with pytest.raises(ValueError, match="JSON"):
+        RunRecord.capture(tags={"x": object()})

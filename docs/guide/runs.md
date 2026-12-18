@@ -71,16 +71,16 @@ Each row holds the parameter set (fixed and derived values too), the outputs, an
 | Column | What it holds |
 | --- | --- |
 | `run_id` | The run that produced the row; see [Run records](#run-records) |
-| `row` | The row's index in its run |
+| `row` | The set's index in its run's design, if you pass `row=`; empty (`<NA>`) otherwise |
 | every bank parameter | Vector parameters get one column per element, `g[0]`, `g[1]`, ... as in `bank.dim_names` |
-| every output | Numbers are columns; arrays such as `v` are list columns: each cell holds a NumPy array |
+| every output | Numbers and text are columns; arrays such as `v` are list columns: each cell holds a NumPy array. A dict is stored as a struct and comes back as a dict, with `None` for keys that other rows had and this one didn't |
 | `status` | `"ok"` or `"failed"` |
 | `error` | The error text of a failed run |
 | `wall_time` | Seconds the evaluation took, if you pass `wall_time=` |
 
-`add` takes one parameter set (as here) or many at once: a `DataFrame` such as `bank.sample(n)` returns, or a list of `ParameterSet` objects, with a list of output dicts. Columns you leave out of a `DataFrame` (fixed and derived parameters) are filled in by the bank.
+`add` takes one parameter set (as here) or many at once: a `DataFrame` such as `bank.sample(n)` returns, or a list of `ParameterSet` objects, with a list of output dicts. Columns you leave out of a `DataFrame` (fixed and derived parameters) are filled in by the bank. A `DataFrame` may also hold vector parameters as flat `g[0]`, `g[1]` columns, the layout `to_dataframe()` returns. An output that a Parquet file cannot hold (an arbitrary Python object, say) raises `ValueError` and nothing is added; rows added before it are kept.
 
-Rows are written to disk in batches: every `flush_every` rows (100 by default), a minute after the oldest unwritten row, and when the `with` block ends, even through an exception. When each evaluation takes long, use `Study(path, bank, flush_every=1)` so a crash loses nothing.
+Rows are written to disk in batches: every `flush_every` rows (100 by default), when the `with` block ends (even through an exception), and when you call `study.flush()`. The study also writes them once the oldest has waited a minute (`flush_seconds`), but it checks only when you add rows, not while your simulation runs. A hard kill (power cut, out of memory, `kill -9`) loses the rows still in the buffer, up to `flush_every - 1` of them. When each evaluation takes long, use `Study(path, bank, flush_every=1)` so a crash loses nothing.
 
 ## Record failures
 
@@ -153,7 +153,24 @@ print(len(Study("fit-ca1-resume").to_dataframe()), "rows")
 20 rows
 ```
 
-Sets are matched on their sampled values, each within a relative tolerance (`rtol=1e-9`), so values that went through a file still match, and tiny SI values such as 1e-12 S are told apart. Failed sets are run again; pass `include_failed=True` to skip them too.
+Sets are matched on their sampled values, each within a relative tolerance (`rtol=1e-9`), so values that went through a file still match, and tiny SI values such as 1e-12 S are told apart. Matching is fast: a study of 10,000 rows checks a design of 20,000 sets in a second or two. Failed sets are run again; pass `include_failed=True` to skip them too.
+
+Re-running a failed set adds a new row and keeps the failed one, so the study keeps the history. Here the failed sets of the study above run again, say after a smaller time step fixed them, and `drop_duplicates` keeps only each set's latest result:
+
+```python
+with Study("fit-ca1-checked", bank) as study:
+    df = study.to_dataframe()
+    for _, ps in df[df["status"] == "failed"].iterrows():
+        study.add(ps, simulate(ps))
+
+df = study.to_dataframe()
+latest = df.drop_duplicates(bank.dim_names, keep="last")
+print(len(df), "rows,", len(latest), "sets:", latest["status"].unique().tolist())
+```
+
+```text title="Output"
+10 rows, 8 sets: ['ok']
+```
 
 ## Run records
 
@@ -162,9 +179,9 @@ A `RunRecord` says how a run was produced. `RunRecord.capture()` records:
 - a new `run_id`, the `seed` and the start time (UTC);
 - the host, Python version and operating system;
 - the versions of jscip, NumPy, SciPy and pandas, and of any package you name with `packages=["optuna", "neuron"]`;
-- the git commit of your code and whether it had uncommitted changes (`git_dirty`). It looks at the current folder, or at `repo=`; outside a git repository both are None;
+- the git commit of your code, whether tracked files had uncommitted changes (`git_dirty`), and whether there were files git doesn't track (`git_untracked`), such as a new fitting script that the commit alone can't reproduce. It looks at the current folder, or at `repo=`; outside a git repository all three are None;
 - the bank, as `bank.to_dict()` gives it;
-- your `tags`.
+- your `tags`, which must be JSON-compatible (plain numbers, strings, lists and dicts).
 
 A study stores each record once, in `runs/<run_id>.json`. If you don't pass one to `add`, the study captures one the first time and uses it for all its rows.
 
@@ -183,7 +200,10 @@ Save a record on its own with `record.to_json(path)`, and load it with `RunRecor
 
 ## Several workers
 
-Threads can share one `Study`. Processes each write their own files, so any number of them can add to the same folder at once. Give each worker its own study: open `Study(path)` inside the worker, or send it one (a `Study` pickles; the copy starts with an empty buffer and keeps adding to the same run).
+Threads can share one `Study`. Processes each write their own files, so any number of them can add to the same folder at once. Give each worker its own study, in one of two ways:
+
+- Send it one. A `Study` pickles: the copy starts with an empty buffer and keeps adding to the sender's run. This needs a bank that pickles, so no lambdas in it.
+- Build it in the worker: make your bank there (import it from your own module) and open `Study(path, bank)`, passing the parent's `record=` to `add` so all workers add to one run. Don't open `Study(path)` without a bank to write: if your bank has Python callables, the saved bank lacks them, so such a study warns and refuses to add rows.
 
 ```python
 from concurrent.futures import ThreadPoolExecutor
@@ -207,7 +227,7 @@ print(len(df), df["run_id"].nunique())
 16 1
 ```
 
-Pass `row=` when you know each set's place in the design, as here; otherwise rows are counted per writer.
+Pass `row=` when you know each set's place in the design, as here. Then `(run_id, row)` names each result, even with many workers. Without it, `row` is left empty.
 
 ## Merge studies from two machines
 
@@ -274,4 +294,6 @@ fit-ca1/
 
 The rows are ordinary Parquet files: other tools, such as `pandas.read_parquet` or DuckDB, can read them. Never edit files in place; add rows through a study.
 
-Opening a study with a different bank raises an error, so the results of two models are not mixed by mistake. If you changed the bank on purpose, for example widened a range, pass `allow_bank_change=True`: the study switches to the new bank and keeps the old one in `study.json`. `Study(path)` without a bank opens a study with the bank it saved. Python callables (functions used as constraints or derived parameters) cannot be saved, so a bank loaded this way lacks them; pass your bank to keep them.
+Opening a study with a different bank raises an error, so the results of two models are not mixed by mistake. If you changed the bank on purpose, for example widened a range, pass `allow_bank_change=True`: the study switches to the new bank and keeps the old one in `study.json`. `Study(path)` without a bank opens a study with the bank it saved. Python callables (functions used as constraints or derived parameters) cannot be saved, so a bank loaded this way lacks them. Such a study warns when opened, can be read, and refuses to add rows; pass your bank, `Study(path, bank)`, to add to it.
+
+A crashed writer can leave a `.*.tmp` file in `rows/`. Readers ignore it, and opening the study removes it once it is an hour old.
