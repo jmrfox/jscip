@@ -31,5 +31,5 @@ __all__ = [
 
 try:
     __version__ = version("jscip")
-except PackageNotFoundError:  # pragma: no cover
-    __version__ = "0.2.0"
+except PackageNotFoundError:  # pragma: no cover - only when not installed
+    __version__ = "0+unknown"  # pyproject.toml holds the version

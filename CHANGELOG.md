@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-17)
+
+The adapters release: Optuna, pymoo, CMA-ES, SALib, BluePyOpt, DEAP and sbi
+work on a `ParameterBank`, with new documentation. Install it from GitHub
+with `pip install "jscip @ git+https://github.com/jmrfox/jscip.git@v0.3.0"`.
+
+### Deprecated
+
+- **`jscip.adapters.optuna.suggest` is now `params_from_trial`.** It
+  returns a trial's `ParameterSet`: on a running trial it asks Optuna for
+  the values, and on a finished one (`study.best_trial`) it reads them back.
+  The old name still works and emits a `DeprecationWarning`.
 
 ### Changed
 
@@ -20,7 +31,7 @@
   adapters overview, an examples gallery and a migration page. CI runs every
   code block and example in it.
 - **Optuna adapter** (`jscip.adapters.optuna`, the `optuna` extra):
-  `suggest`, `make_objective`, `constraints_func`, `enqueue_design` and
+  `params_from_trial`, `make_objective`, `constraints_func`, `enqueue_design` and
   `study_to_dataframe` run Optuna studies over a bank, with constraints,
   multi-objective studies and starting points drawn from the prior.
 - **pymoo adapter** (`jscip.adapters.pymoo`, the `pymoo` extra):
@@ -59,6 +70,13 @@
 
 ### Fixed
 
+- **Install commands in error messages work.** jscip is not on PyPI, so
+  the hint for a missing extra is now
+  `pip install "jscip[<extra>] @ git+https://github.com/jmrfox/jscip.git"`
+  rather than `pip install jscip[<extra>]`, which failed.
+- **Printing a `ParameterSet` shows tiny values.** pandas printed values
+  such as a 1e-9 S conductance as `0.0`; each value now prints with six
+  significant digits (`1e-09`), vectors included.
 - `to_array`, and `sample`/`design` in `array_mode`, return an empty
   `(0, dim)` array for zero rows, for example when the constraints reject
   every point of a design. They used to raise `ValueError`.

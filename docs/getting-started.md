@@ -33,7 +33,7 @@ pip install "jscip[optuna] @ git+https://github.com/jmrfox/jscip.git"
 
 For several at once, separate them with commas: `jscip[optuna,salib]`.
 
-This installs the latest code on GitHub, which includes the adapters. The `v0.2.0` release does not have them, although both report version 0.2.0. To keep your project on one version, pin a commit: `...jscip.git@<commit>`, using the newest one in the [commit list](https://github.com/jmrfox/jscip/commits/main).
+This installs the latest code on GitHub. To keep your project on one version, pin a release tag: `...jscip.git@v0.3.0`. Version 0.3.0 is the first release with the adapters; see the [changelog](changelog.md).
 
 ## Fit a cell in five minutes
 
