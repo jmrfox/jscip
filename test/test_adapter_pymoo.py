@@ -472,5 +472,8 @@ def test_missing_pymoo_names_the_extra(monkeypatch):
         monkeypatch.delitem(sys.modules, name)
     monkeypatch.setitem(sys.modules, "pymoo", None)  # makes "import pymoo" fail
     monkeypatch.delitem(sys.modules, "jscip.adapters.pymoo")
-    with pytest.raises(ImportError, match=r"pip install jscip\[pymoo\]"):
+    with pytest.raises(
+        ImportError,
+        match=r"pip install \"jscip\[pymoo\] @ git\+https://github.com/jmrfox/jscip.git\"",
+    ):
         importlib.import_module("jscip.adapters.pymoo")

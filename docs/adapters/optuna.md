@@ -22,8 +22,8 @@ from jscip import (
 from jscip.adapters.optuna import (
     enqueue_design,
     make_objective,
+    params_from_trial,
     study_to_dataframe,
-    suggest,
 )
 
 bank = ParameterBank(
@@ -55,13 +55,13 @@ enqueue_design(
 )  # first trials: points that follow the priors
 study.optimize(make_objective(bank, loss), n_trials=200)
 
-best = suggest(bank, study.best_trial)  # the best ParameterSet
+best = params_from_trial(bank, study.best_trial)  # the best ParameterSet
 df = study_to_dataframe(
     bank, study
 )  # one row per trial, derived values included
 ```
 
-`suggest` on a finished trial reads back that trial's values; it does not ask for new ones. `study_to_dataframe` leaves out trials that never got all their parameters (still queued, or failed early) and failed trials whose derived values cannot be computed. It raises an error if a completed trial lacks one of the bank's parameters.
+`params_from_trial` on a finished trial reads back that trial's values; it does not ask for new ones. `study_to_dataframe` leaves out trials that never got all their parameters (still queued, or failed early) and failed trials whose derived values cannot be computed. It raises an error if a completed trial lacks one of the bank's parameters.
 
 The [gallery example](../examples.md#optuna-fit-a-voltage-trace) fits a voltage trace this way.
 
@@ -130,18 +130,18 @@ study.optimize(
     ),
     n_trials=500,
 )
-pareto = [suggest(bank, t) for t in study.best_trials]
+pareto = [params_from_trial(bank, t) for t in study.best_trials]
 ```
 
 `study_to_dataframe` then has a column per objective: `values_0` and `values_1`, or `values_<name>` after `study.set_metric_names`.
 
 ## Your own objective
 
-To report intermediate values or add parameters that are not in the bank, call `suggest` yourself:
+To report intermediate values or add parameters that are not in the bank, call `params_from_trial` yourself. On a running trial it asks Optuna for every sampled parameter:
 
 ```python
 def objective(trial):
-    ps = suggest(bank, trial)
+    ps = params_from_trial(bank, trial)
     if not bank.is_feasible(ps):
         raise optuna.TrialPruned()
     ...

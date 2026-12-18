@@ -16,6 +16,27 @@ import pandas as pd
 logger = logging.getLogger(__name__)
 
 
+def _format_float(x: Any) -> str:
+    """Six significant digits, keeping a decimal point on whole floats."""
+    text = f"{float(x):.6g}"
+    if text.lstrip("-").isdigit():
+        text += ".0"
+    return text
+
+
+def _format_value(value: Any) -> str:
+    """One value of a parameter set as text, readable at any magnitude."""
+    if isinstance(value, (float, np.floating)):
+        return _format_float(float(value))
+    if isinstance(value, np.ndarray):
+        if value.dtype.kind == "f":
+            return np.array2string(
+                value, separator=", ", formatter={"float_kind": _format_float}
+            )
+        return np.array2string(value, separator=", ")
+    return str(value)
+
+
 class ParameterSet(pd.Series):
     """A single parameter configuration with scalar and/or vector values.
 
@@ -32,7 +53,17 @@ class ParameterSet(pd.Series):
         super().__init__(*args, **kwargs)
 
     def __repr__(self) -> str:
-        return f"ParameterSet({super().__repr__()})"
+        # pandas prints an object-dtype Series with a fixed number of
+        # decimals, so 1e-9 S shows as 0.0. Format each value ourselves.
+        if self.empty:
+            return f"ParameterSet({super().__repr__()})"
+        shown = pd.Series(
+            [_format_value(v) for v in self.values], index=self.index, dtype=object
+        )
+        footer = f"dtype: {self.dtype}"
+        if self.name is not None:
+            footer = f"Name: {self.name}, {footer}"
+        return f"ParameterSet({shown.to_string()}\n{footer})"
 
     def satisfies(self, constraint: Callable[[ParameterSet], bool]) -> bool:
         """Evaluate a boolean constraint on this instance.

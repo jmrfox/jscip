@@ -194,7 +194,7 @@ Optuna's default method, TPE, learns from each run where to look next. It suits 
 
 ```python
 import optuna
-from jscip.adapters.optuna import enqueue_design, make_objective, suggest
+from jscip.adapters.optuna import enqueue_design, make_objective, params_from_trial
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 study = optuna.create_study(sampler=optuna.samplers.TPESampler(seed=0))
@@ -203,7 +203,7 @@ study.optimize(
     make_objective(fit_bank, lambda p: sum(errors(p))), n_trials=300
 )
 
-best = suggest(fit_bank, study.best_trial)  # reads the best trial back
+best = params_from_trial(fit_bank, study.best_trial)  # reads the best trial back
 print("errors:", np.round(errors(best), 2))
 ```
 

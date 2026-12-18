@@ -23,9 +23,10 @@ These do not raise an error, so look for them.
 - **Bool parameters read from arrays round at 0.5.** Any nonzero number used to mean true.
 - **DataFrames keep int and bool columns**, which used to become floats.
 
-## After 0.2.0
+## From 0.2 to 0.3
 
-On the main branch, a `loguniform` distribution turns on `scale="log"`. If you pass `scale="linear"` with it, remove that argument.
+- A `loguniform` distribution turns on `scale="log"`. If you pass `scale="linear"` with it, remove that argument.
+- In the Optuna adapter, `suggest` is now `params_from_trial`. The old name still works but warns.
 
 ## Worth adopting
 

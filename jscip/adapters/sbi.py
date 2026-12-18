@@ -30,13 +30,15 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
+from .._install import install_hint
+
 try:
     import torch
     from torch.distributions import Distribution, biject_to, constraints, transforms
 except ImportError as e:
     raise ImportError(
-        "jscip.adapters.sbi needs PyTorch and sbi. Install them with "
-        "`pip install jscip[sbi]`."
+        "jscip.adapters.sbi needs PyTorch and sbi. Install them with: "
+        + install_hint("sbi")
     ) from e
 
 from ..parameters import IndependentScalarParameter, IndependentVectorParameter

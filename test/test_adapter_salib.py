@@ -494,4 +494,7 @@ def test_salib_is_imported_lazily_and_a_missing_install_is_explained():
     out = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     )
-    assert "pip install jscip[salib]" in out.stdout
+    assert (
+        'pip install "jscip[salib] @ git+https://github.com/jmrfox/jscip.git"'
+        in out.stdout
+    )

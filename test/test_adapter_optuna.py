@@ -21,8 +21,8 @@ from jscip.adapters.optuna import (  # noqa: E402
     constraints_func,
     enqueue_design,
     make_objective,
+    params_from_trial,
     study_to_dataframe,
-    suggest,
 )
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
@@ -59,13 +59,13 @@ def neuron_bank(constraints=("g_Na > 3 * g_K",)):
 def ask(bank, seed=0):
     study = optuna.create_study(sampler=optuna.samplers.RandomSampler(seed=seed))
     trial = study.ask()
-    return suggest(bank, trial), trial
+    return params_from_trial(bank, trial), trial
 
 
-# ---------------------------------------------------------------- suggest
+# ------------------------------------------------------ params_from_trial
 
 
-def test_suggest_declares_each_parameters_bounds_scale_and_type():
+def test_params_from_trial_declares_each_parameters_bounds_scale_and_type():
     _, trial = ask(neuron_bank())
     d = optuna.distributions
     assert trial.distributions == {
@@ -79,7 +79,7 @@ def test_suggest_declares_each_parameters_bounds_scale_and_type():
     }
 
 
-def test_suggest_returns_a_complete_parameter_set():
+def test_params_from_trial_returns_a_complete_parameter_set():
     bank = neuron_bank()
     ps, trial = ask(bank)
     assert isinstance(ps, ParameterSet)
@@ -114,7 +114,7 @@ def test_int_range_with_fractional_ends_uses_the_integers_inside():
     assert trial.distributions["n"] == optuna.distributions.IntDistribution(2, 4)
 
 
-def test_suggest_rejects_unbounded_parameters_before_touching_the_trial():
+def test_params_from_trial_rejects_unbounded_parameters_before_touching_the_trial():
     bank = ParameterBank(
         {
             "g": IndependentScalarParameter(1.0, is_sampled=True, range=(0.0, 2.0)),
@@ -127,21 +127,33 @@ def test_suggest_rejects_unbounded_parameters_before_touching_the_trial():
     )
     trial = optuna.create_study().ask()
     with pytest.raises(ValueError, match=r"finite.*E_L"):
-        suggest(bank, trial)
+        params_from_trial(bank, trial)
     assert trial.params == {}
 
 
-def test_suggest_rebuilds_the_parameter_set_of_a_finished_trial():
+def test_suggest_still_works_but_is_deprecated():
+    from jscip.adapters.optuna import suggest
+
+    bank = neuron_bank(constraints=())
+    study = optuna.create_study(sampler=optuna.samplers.RandomSampler(seed=1))
+    study.optimize(lambda t: params_from_trial(bank, t) is None or 0.0, n_trials=1)
+    with pytest.warns(DeprecationWarning, match="params_from_trial"):
+        old = suggest(bank, study.best_trial)
+    new = params_from_trial(bank, study.best_trial)
+    assert np.array_equal(bank.to_array(old), bank.to_array(new))
+
+
+def test_params_from_trial_rebuilds_the_parameter_set_of_a_finished_trial():
     bank = neuron_bank(constraints=())
     study = optuna.create_study(sampler=optuna.samplers.RandomSampler(seed=1))
     seen = []
 
     def objective(trial):
-        seen.append(suggest(bank, trial))
+        seen.append(params_from_trial(bank, trial))
         return 0.0
 
     study.optimize(objective, n_trials=1)
-    again = suggest(bank, study.best_trial)
+    again = params_from_trial(bank, study.best_trial)
     assert np.array_equal(bank.to_array(again), bank.to_array(seen[0]))
 
 
@@ -154,7 +166,9 @@ def test_enqueued_design_points_are_what_the_objective_receives():
     queued = enqueue_design(study, bank, 32, seed=3)
     assert 0 < len(queued) < 32  # infeasible points are dropped
     seen = []
-    study.optimize(lambda t: seen.append(suggest(bank, t)) or 0.0, n_trials=len(queued))
+    study.optimize(
+        lambda t: seen.append(params_from_trial(bank, t)) or 0.0, n_trials=len(queued)
+    )
     expected = bank.to_array(bank.design(32, method="sobol", seed=3))
     assert np.array_equal(bank.to_array(seen), expected)
     assert np.array_equal(bank.to_array(queued), expected)
@@ -183,7 +197,7 @@ def test_enqueue_works_with_array_mode_and_database_storage():
     bank.array_mode = True
     study = optuna.create_study(storage="sqlite:///:memory:")
     queued = enqueue_design(study, bank, 4, method="prior", seed=0)
-    study.optimize(lambda t: suggest(bank, t)["C_m"], n_trials=4)
+    study.optimize(lambda t: params_from_trial(bank, t)["C_m"], n_trials=4)
     assert [t.value for t in study.trials] == queued["C_m"].tolist()
 
 
@@ -217,7 +231,7 @@ def test_constraints_func_is_positive_exactly_for_broken_constraints():
     study = optuna.create_study()
     queue(study, FEASIBLE, ONE_BROKEN, BOTH_BROKEN)
     bank = xy_bank()
-    study.optimize(lambda t: suggest(bank, t)["x"], n_trials=3)
+    study.optimize(lambda t: params_from_trial(bank, t)["x"], n_trials=3)
     func = constraints_func(bank)
     assert [list(func(t)) for t in study.trials] == [[0, 0], [1, 0], [1, 1]]
     assert list(constraints_func(xy_bank(()))(study.trials[0])) == []
@@ -233,7 +247,7 @@ def test_constraints_func_plugs_into_samplers(sampler):
             seed=0, constraints_func=constraints_func(bank)
         )
     )
-    study.optimize(lambda t: suggest(bank, t)["x"], n_trials=15)
+    study.optimize(lambda t: params_from_trial(bank, t)["x"], n_trials=15)
     assert set(state_names(study)) == {"COMPLETE"}
 
 
@@ -445,7 +459,7 @@ def test_tpe_recovers_toy_conductances():
     start = enqueue_design(study, bank, 16, seed=0)
     study.optimize(make_objective(bank, loss), n_trials=120)
     df = study_to_dataframe(bank, study)
-    best = suggest(bank, study.best_trial)
+    best = params_from_trial(bank, study.best_trial)
     assert bank.is_feasible(best)
     assert loss(best) == study.best_value == df["value"].min()
     assert study.best_value < 0.1
@@ -456,5 +470,8 @@ def test_the_adapter_imports_without_optuna_and_names_the_extra(monkeypatch):
     monkeypatch.setitem(sys.modules, "optuna", None)  # makes "import optuna" fail
     monkeypatch.delitem(sys.modules, "jscip.adapters.optuna")
     adapter = importlib.import_module("jscip.adapters.optuna")
-    with pytest.raises(ImportError, match=r'pip install "jscip\[optuna\]"'):
+    with pytest.raises(
+        ImportError,
+        match=r'pip install "jscip\[optuna\] @ git\+https://github.com/jmrfox/jscip.git"',
+    ):
         adapter.make_objective(xy_bank(), lambda ps: 0.0)

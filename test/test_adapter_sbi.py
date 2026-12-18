@@ -740,5 +740,8 @@ def test_jscip_does_not_import_torch():
 def test_missing_torch_names_the_extra(monkeypatch):
     monkeypatch.setitem(sys.modules, "torch", None)
     monkeypatch.delitem(sys.modules, "jscip.adapters.sbi")
-    with pytest.raises(ImportError, match=r"pip install jscip\[sbi\]"):
+    with pytest.raises(
+        ImportError,
+        match=r"pip install \"jscip\[sbi\] @ git\+https://github.com/jmrfox/jscip.git\"",
+    ):
         importlib.import_module("jscip.adapters.sbi")

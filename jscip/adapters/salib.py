@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 import pandas as pd
 
+from .._install import install_hint
 from ..distributions import is_log_uniform
 from ..parameters import IndependentScalarParameter, IndependentVectorParameter
 
@@ -61,7 +62,8 @@ def _salib(module: str) -> Any:
         return import_module(f"SALib.{module}")
     except ImportError as e:
         raise ImportError(
-            "jscip.adapters.salib needs SALib: pip install jscip[salib]"
+            "jscip.adapters.salib needs SALib. Install it with: "
+            + install_hint("salib")
         ) from e
 
 
