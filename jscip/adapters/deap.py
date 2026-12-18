@@ -27,13 +27,16 @@ from typing import Any, Literal
 import numpy as np
 import pandas as pd
 
+from .._install import install_hint
 from ..bank import ParameterBank
 from ..parameter_set import ParameterSet
 
 try:
     from deap import base, tools
 except ImportError as e:
-    raise ImportError("jscip.adapters.deap needs DEAP: pip install jscip[deap]") from e
+    raise ImportError(
+        "jscip.adapters.deap needs DEAP. Install it with: " + install_hint("deap")
+    ) from e
 
 Space = Literal["unit", "raw"]
 

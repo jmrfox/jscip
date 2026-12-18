@@ -578,7 +578,10 @@ def test_missing_library_names_the_extra(monkeypatch):
 
     monkeypatch.setattr(builtins, "__import__", fake)
     cma_options(neuron_bank())  # needs no library
-    with pytest.raises(ImportError, match=r"pip install jscip\[cma\]"):
+    with pytest.raises(
+        ImportError,
+        match=r"pip install \"jscip\[cma\] @ git\+https://github.com/jmrfox/jscip.git\"",
+    ):
         BankCMA(neuron_bank())
 
 

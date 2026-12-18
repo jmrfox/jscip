@@ -36,6 +36,7 @@ from typing import Any, Literal
 import numpy as np
 import pandas as pd
 
+from .._install import install_hint
 from .._rng import SeedLike, resolve_rng
 from ..bank import ParameterBank
 from ..constraints import as_constraint
@@ -92,7 +93,8 @@ def _import_cma() -> Any:
             import cma  # type: ignore[import-not-found, import-untyped, unused-ignore]
     except ImportError as e:
         raise ImportError(
-            "The CMA-ES adapter needs the 'cma' package: pip install jscip[cma]"
+            "The CMA-ES adapter needs the 'cma' package. Install it with: "
+            + install_hint("cma")
         ) from e
     return cma
 

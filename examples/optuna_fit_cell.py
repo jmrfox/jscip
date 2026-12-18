@@ -21,8 +21,8 @@ from jscip import DerivedScalarParameter, IndependentScalarParameter, ParameterB
 from jscip.adapters.optuna import (
     enqueue_design,
     make_objective,
+    params_from_trial,
     study_to_dataframe,
-    suggest,
 )
 
 if importlib.util.find_spec("optuna") is None:
@@ -82,7 +82,7 @@ start = enqueue_design(study, bank, 32, seed=0)
 study.optimize(make_objective(bank, rms_error_mV), n_trials=200)
 
 trials = study_to_dataframe(bank, study)
-best = suggest(bank, study.best_trial)
+best = params_from_trial(bank, study.best_trial)
 print("trials:", trials["state"].value_counts().to_dict())
 print(
     f"best of the {len(start)} design points: {trials.value[: len(start)].min():.2f} mV"

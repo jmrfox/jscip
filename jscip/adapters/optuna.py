@@ -1,17 +1,22 @@
 """Optimize a bank's parameters with Optuna (TPE, NSGA-II, ...).
 
 Optuna asks for parameters one at a time inside an objective function.
-:func:`suggest` makes those calls for every sampled parameter of a
+:func:`params_from_trial` makes those calls for every sampled parameter of a
 :class:`~jscip.ParameterBank` and returns the complete ``ParameterSet``, with
-fixed and derived parameters filled in::
+fixed and derived parameters filled in. On a finished trial it reads that
+trial's values back::
 
     import optuna
-    from jscip.adapters.optuna import enqueue_design, make_objective, suggest
+    from jscip.adapters.optuna import (
+        enqueue_design,
+        make_objective,
+        params_from_trial,
+    )
 
     study = optuna.create_study(sampler=optuna.samplers.TPESampler(seed=0))
     enqueue_design(study, bank, 16, seed=0)
     study.optimize(make_objective(bank, loss), n_trials=200)
-    best = suggest(bank, study.best_trial)
+    best = params_from_trial(bank, study.best_trial)
 
 **Priors.** An Optuna search space has bounds and a linear or log scale, and
 nothing else, so only those carry over from the bank. A normal prior on a
@@ -23,12 +28,14 @@ Needs the ``optuna`` extra: ``pip install "jscip[optuna] @ git+https://github.co
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import numpy as np
 import pandas as pd
 
+from .._install import install_hint
 from ..constraints import as_constraint
 from ..parameters import IndependentScalarParameter, IndependentVectorParameter
 
@@ -88,8 +95,11 @@ def _search_space(bank: ParameterBank) -> list[_Dim]:
     return dims
 
 
-def suggest(bank: ParameterBank, trial: Any) -> ParameterSet:
-    """Ask an Optuna trial for every sampled parameter of ``bank``.
+def params_from_trial(bank: ParameterBank, trial: Any) -> ParameterSet:
+    """The ``ParameterSet`` of an Optuna trial: asked for, or read back.
+
+    On a running trial, this asks the trial for every sampled parameter of
+    ``bank``.
 
     Float parameters use ``suggest_float`` (``log=True`` for
     ``scale="log"``), int parameters ``suggest_int`` and bool parameters
@@ -97,7 +107,8 @@ def suggest(bank: ParameterBank, trial: Any) -> ParameterSet:
     named as in ``bank.dim_names`` (``"g_syn[0]"``).
 
     A finished trial gives back its own values, so
-    ``suggest(bank, study.best_trial)`` is the best ``ParameterSet``.
+    ``params_from_trial(bank, study.best_trial)`` is the best
+    ``ParameterSet``.
 
     Args:
         bank: The parameter bank. Every sampled parameter needs finite bounds.
@@ -113,6 +124,22 @@ def suggest(bank: ParameterBank, trial: Any) -> ParameterSet:
     """
     values = [d.suggest(trial) for d in _search_space(bank)]
     return bank.array_to_instance(np.array(values, dtype=float))
+
+
+def suggest(bank: ParameterBank, trial: Any) -> ParameterSet:
+    """Deprecated alias of :func:`params_from_trial`.
+
+    .. deprecated:: 0.3.0
+        Use :func:`params_from_trial`. ``suggest`` will be removed in a
+        later release.
+    """
+    warnings.warn(
+        "jscip.adapters.optuna.suggest is deprecated; use params_from_trial, "
+        "which does the same.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return params_from_trial(bank, trial)
 
 
 def enqueue_design(
@@ -211,7 +238,7 @@ def _import_optuna() -> Any:
         import optuna
     except ImportError as e:
         raise ImportError(
-            'This needs Optuna. Install it with: pip install "jscip[optuna]"'
+            "This needs Optuna. Install it with: " + install_hint("optuna")
         ) from e
     return optuna
 
@@ -268,7 +295,7 @@ def make_objective(
     optuna = _import_optuna()
 
     def objective(trial: Any) -> Any:
-        ps = suggest(bank, trial)
+        ps = params_from_trial(bank, trial)
         ok = bank.evaluate_constraints(ps)
         if hasattr(trial, "set_constraint"):
             for i, (c, satisfied) in enumerate(zip(bank.constraints, ok, strict=True)):

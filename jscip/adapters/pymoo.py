@@ -47,6 +47,7 @@ from typing import Any, Literal
 import numpy as np
 import pandas as pd
 
+from .._install import install_hint
 from .._rng import SeedLike, resolve_rng
 from ..bank import ParameterBank
 
@@ -56,7 +57,7 @@ try:
     from pymoo.core.repair import Repair
 except ImportError as e:
     raise ImportError(
-        "jscip.adapters.pymoo needs pymoo. Install it with: pip install jscip[pymoo]"
+        "jscip.adapters.pymoo needs pymoo. Install it with: " + install_hint("pymoo")
     ) from e
 
 Space = Literal["unit", "raw"]

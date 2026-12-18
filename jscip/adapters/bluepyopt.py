@@ -19,6 +19,7 @@ from typing import Any
 
 import numpy as np
 
+from .._install import install_hint
 from ..bank import ParameterBank
 from ..parameter_set import ParameterSet
 
@@ -28,7 +29,8 @@ try:
     from bluepyopt.parameters import Parameter
 except ImportError as e:
     raise ImportError(
-        "jscip.adapters.bluepyopt needs BluePyOpt: pip install jscip[bluepyopt]"
+        "jscip.adapters.bluepyopt needs BluePyOpt. Install it with: "
+        + install_hint("bluepyopt")
     ) from e
 
 from .deap import Space, hof_to_dataframe, individual_to_instance, search_box

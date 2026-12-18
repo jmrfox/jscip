@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from ._install import install_hint
 from .constraints import as_constraint
 from .distributions import is_log_uniform
 from .expressions import CONSTANTS, Expression
@@ -241,7 +242,9 @@ def _yaml() -> Any:
     try:
         import yaml
     except ImportError as e:  # pragma: no cover - depends on environment
-        raise ImportError("YAML support needs PyYAML: pip install 'jscip[yaml]'") from e
+        raise ImportError(
+            "YAML support needs PyYAML. Install it with: " + install_hint("yaml")
+        ) from e
     return yaml
 
 
