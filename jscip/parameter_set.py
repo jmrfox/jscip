@@ -65,6 +65,26 @@ class ParameterSet(pd.Series):
             footer = f"Name: {self.name}, {footer}"
         return f"ParameterSet({shown.to_string()}\n{footer})"
 
+    def group(self, name: str) -> ParameterSet:
+        """The values of group ``name``, keyed by their names within it.
+
+        For ``ps`` with ``"soma.gNa"`` and ``"soma.gK"``, ``ps.group("soma")``
+        has ``"gNa"`` and ``"gK"``, so ``build_soma(**ps.group("soma"))``
+        reads naturally. Groups nest: ``ps.group("dend.Ih")``.
+
+        Raises:
+            KeyError: If no value is in the group.
+        """
+        prefix = name + "."
+        data = {
+            str(k)[len(prefix) :]: v
+            for k, v in self.items()
+            if str(k).startswith(prefix)
+        }
+        if not data:
+            raise KeyError(f"No values in group {name!r}.")
+        return ParameterSet(data, dtype=object)
+
     def satisfies(self, constraint: Callable[[ParameterSet], bool]) -> bool:
         """Evaluate a boolean constraint on this instance.
 

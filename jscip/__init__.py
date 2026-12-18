@@ -13,6 +13,7 @@ from .parameters import (
     IndependentParameter,
     IndependentScalarParameter,
     IndependentVectorParameter,
+    Setting,
 )
 
 __all__ = [
@@ -27,6 +28,7 @@ __all__ = [
     "IndependentVectorParameter",
     "ParameterBank",
     "ParameterSet",
+    "Setting",
 ]
 
 try:

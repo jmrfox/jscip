@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import math
 import operator
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any, Literal
 
 import numpy as np
@@ -32,6 +32,7 @@ from .parameters import (
     DerivedVectorParameter,
     IndependentScalarParameter,
     IndependentVectorParameter,
+    Setting,
     cast_array,
 )
 
@@ -53,6 +54,41 @@ _PARAM_CLASSES = (
 )
 #: Largest candidate batch drawn at once during rejection sampling.
 MAX_BATCH_ROWS = 250_000
+
+
+def _in_group(name: str, group: str) -> bool:
+    """Whether ``name`` belongs to ``group`` (``soma.gNa`` is in ``soma``)."""
+    return name.startswith(group + ".")
+
+
+def _check_names(names: Sequence[str]) -> None:
+    """Dotted names need non-empty parts; a name cannot also be a group."""
+    for name in names:
+        if not isinstance(name, str):
+            raise ValueError(f"Parameter names must be strings, got {name!r}.")
+        if "." in name and any(
+            not part or part != part.strip() for part in name.split(".")
+        ):
+            raise ValueError(
+                f"Invalid dotted name {name!r}: each part between dots must be "
+                "non-empty, without surrounding spaces (as in 'soma.gNa')."
+            )
+    taken = set(names)
+    for name in names:
+        parts = name.split(".")
+        for i in range(1, len(parts)):
+            prefix = ".".join(parts[:i])
+            if prefix in taken:
+                raise ValueError(
+                    f"{prefix!r} is a parameter, so it cannot also be the group "
+                    f"of {name!r}."
+                )
+
+
+def _expression_names(item: Any) -> set[str] | None:
+    """Names an expression-defined derived parameter uses (None otherwise)."""
+    expr = getattr(item, "expression", None)
+    return set(Expression(expr).names) if isinstance(expr, str) else None
 
 
 def _as_size(size: Any) -> int:
@@ -93,7 +129,10 @@ class ParameterBank:
 
     Args:
         parameters: Mapping from names to parameter objects. Its order is the
-            bank's canonical order.
+            bank's canonical order. Dotted names such as ``"soma.gNa"`` put
+            parameters in groups (see :meth:`group`). The mapping may also
+            hold :class:`~jscip.Setting` objects, which the bank keeps in
+            :attr:`settings`.
         constraints: Constraints that valid parameter sets satisfy: callables
             ``f(ps) -> bool``, :class:`~jscip.Constraint` objects or
             expression strings such as ``"a < b"``.
@@ -108,15 +147,20 @@ class ParameterBank:
 
     def __init__(
         self,
-        parameters: dict[str, Parameter] | None = None,
+        parameters: dict[str, Parameter | Setting] | None = None,
         constraints: Sequence[ConstraintLike | Constraint] | None = None,
         array_mode: bool = False,
         texnames: dict[str, str] | None = None,
         max_attempts: int = 100,
     ) -> None:
-        self.parameters: dict[str, Parameter] = (
-            dict(parameters) if parameters is not None else {}
-        )
+        self.parameters: dict[str, Parameter] = {}
+        #: Settings by name: fixed options carried by every parameter set.
+        self.settings: dict[str, Setting] = {}
+        for key, value in (parameters or {}).items():
+            if isinstance(value, Setting):
+                self.settings[key] = value
+            else:
+                self.parameters[key] = value
         self.constraints: list[Any] = list(constraints) if constraints else []
         for c in self.constraints:
             as_constraint(c)  # validate early
@@ -132,8 +176,9 @@ class ParameterBank:
 
         for key, value in self.parameters.items():
             self._check_parameter(key, value)
+        _check_names(self._columns)
         if self.texnames:
-            invalid_keys = set(self.texnames) - set(self.parameters)
+            invalid_keys = set(self.texnames) - set(self._columns)
             if invalid_keys:
                 raise ValueError(
                     f"texnames contains keys not in parameters: {invalid_keys}. "
@@ -160,6 +205,15 @@ class ParameterBank:
     def names(self) -> list[str]:
         """All parameter names, in canonical order."""
         return list(self.parameters)
+
+    @property
+    def _columns(self) -> list[str]:
+        """Names in a ParameterSet or DataFrame: parameters, then settings."""
+        return [*self.parameters, *self.settings]
+
+    def _scope(self) -> set[str]:
+        """Names expressions may use (they win over constants such as e)."""
+        return set(self._columns)
 
     @property
     def sampled(self) -> list[str]:
@@ -260,10 +314,81 @@ class ParameterBank:
         """TeX names of sampled parameters (falling back to their names)."""
         return [self.texnames.get(key, key) for key in self.sampled]
 
+    @property
+    def groups(self) -> list[str]:
+        """Top-level groups, in order of first appearance.
+
+        A dotted name such as ``"soma.gNa"`` puts a parameter in group
+        ``"soma"`` (and ``"dend.Ih.gbar"`` in ``"dend"`` and ``"dend.Ih"``).
+        Names without a dot belong to no group.
+        """
+        out: dict[str, None] = {}
+        for name in self._columns:
+            if "." in name:
+                out[name.split(".", 1)[0]] = None
+        return list(out)
+
+    def group(self, name: str) -> ParameterBank:
+        """A new bank holding the members of group ``name``.
+
+        Members keep their full names (``"soma.gNa"``), so values from the
+        group's bank fit straight back into this one, for example with
+        :meth:`fix`. The result is a copy: changing it does not change this
+        bank.
+
+        Settings in the group come along too. Derived members come along
+        when everything they use is in the group;
+        a derived member defined by a Python callable always comes along (its
+        inputs cannot be checked). Constraints come along when they are
+        expressions that use only the group's parameters; callable
+        constraints are left out.
+
+        Args:
+            name: A group, such as ``"soma"`` or ``"dend.Ih"``.
+
+        Raises:
+            KeyError: If no parameter is in the group.
+        """
+        members = [k for k in self.names if _in_group(k, name)]
+        settings = {k: s.copy() for k, s in self.settings.items() if _in_group(k, name)}
+        if not members and not settings:
+            raise KeyError(
+                f"No group {name!r} in the bank; its groups are: "
+                f"{', '.join(self.groups)}."
+            )
+        outside = set(self._columns) - set(members) - set(settings)
+        params: dict[str, Parameter] = {k: self.parameters[k].copy() for k in members}
+        # Drop derived members that use outside names, until none is left
+        # (one may use another derived member that was dropped).
+        changed = True
+        while changed:
+            changed = False
+            for key, p in list(params.items()):
+                uses = _expression_names(p)
+                if uses is not None and outside & uses:
+                    del params[key]
+                    outside.add(key)
+                    changed = True
+        constraints = []
+        for c in self.constraints:
+            uses = _expression_names(as_constraint(c))
+            if uses is not None and not outside & uses:
+                constraints.append(c)
+        return ParameterBank(
+            {**params, **settings},
+            constraints=constraints,
+            array_mode=self.array_mode,
+            texnames={
+                k: v for k, v in self.texnames.items() if k in params or k in settings
+            },
+            max_attempts=self._max_attempts,
+        )
+
     def __repr__(self) -> str:
+        settings = f", settings={self.settings}" if self.settings else ""
         return (
             f"ParameterBank(parameters={self.parameters}, "
-            f"constraints={self.constraints})"
+            f"constraints={self.constraints}{settings})"
         )
 
     def __contains__(self, key: object) -> bool:
@@ -283,9 +408,13 @@ class ParameterBank:
     # -------------------------------------------------------------- editing
 
     def copy(self) -> ParameterBank:
-        """Return a copy (parameters are copied; constraints are shared)."""
+        """Return a copy (parameters and settings are copied; constraints are
+        shared)."""
         return ParameterBank(
-            parameters={k: v.copy() for k, v in self.parameters.items()},
+            parameters={
+                **{k: v.copy() for k, v in self.parameters.items()},
+                **{k: s.copy() for k, s in self.settings.items()},
+            },
             constraints=list(self.constraints),
             array_mode=self.array_mode,
             texnames=dict(self.texnames),
@@ -293,7 +422,9 @@ class ParameterBank:
         )
 
     def get_value(self, key: str) -> Any:
-        """The fixed/default ``value`` of an independent parameter."""
+        """The fixed/default ``value`` of an independent parameter or setting."""
+        if key in self.settings:
+            return self.settings[key].value
         if key not in self.parameters:
             raise KeyError(f"Parameter '{key}' not found in the bank.")
         param = self.parameters[key]
@@ -310,7 +441,8 @@ class ParameterBank:
     ) -> None:
         """Merge another bank into this one in place.
 
-        Parameters from ``other`` are copied in; its constraints are appended.
+        Parameters and settings from ``other`` are copied in; its constraints
+        are appended.
 
         Args:
             other: The bank to merge in.
@@ -324,24 +456,115 @@ class ParameterBank:
             raise ValueError(
                 "on_collision must be one of 'error', 'overwrite', or 'underwrite'."
             )
-        if on_collision == "error":
-            conflicts = set(self.parameters) & set(other.parameters)
-            if conflicts:
-                raise KeyError(
-                    "Cannot merge ParameterBank: parameter(s) already exist: "
-                    f"{sorted(conflicts)}"
-                )
-        for key, value in other.parameters.items():
-            if on_collision == "underwrite" and key in self.parameters:
+        conflicts = set(self._columns) & set(other._columns)
+        if on_collision == "error" and conflicts:
+            raise KeyError(
+                "Cannot merge ParameterBank: parameter(s) already exist: "
+                f"{sorted(conflicts)}"
+            )
+        mine = dict(zip(self._columns, self._items(), strict=True))
+        for key, value in zip(other._columns, other._items(), strict=True):
+            if on_collision == "underwrite" and key in conflicts:
                 continue
-            self.parameters[key] = value.copy()
+            mine[key] = value.copy()
+        _check_names(list(mine))
+        self.parameters = {}
+        self.settings = {}
+        for key, item in mine.items():
+            if isinstance(item, Setting):
+                self.settings[key] = item
+            else:
+                self.parameters[key] = item
         self.constraints.extend(other.constraints)
 
-    def add_parameter(self, name: str, parameter: Parameter) -> None:
-        """Add a parameter at the end of the canonical order."""
-        self._check_parameter(name, parameter)
-        if name in self.parameters:
+    def _select(self, selection: str | Sequence[str]) -> list[str]:
+        """Parameter names matched by names or groups, in canonical order."""
+        items = [selection] if isinstance(selection, str) else list(selection)
+        chosen: set[str] = set()
+        for item in items:
+            found = [k for k in self.names if k == item or _in_group(k, item)]
+            if not found:
+                raise KeyError(
+                    f"{item!r} is neither a parameter nor a group of the bank "
+                    f"(groups: {', '.join(self.groups) or 'none'})."
+                )
+            chosen.update(found)
+        return [k for k in self.names if k in chosen]
+
+    def fix(
+        self,
+        selection: str | Sequence[str],
+        values: Mapping[str, Any] | None = None,
+    ) -> ParameterBank:
+        """A new bank in which the selected parameters are not sampled.
+
+        Use it to explore a subset: the fixed parameters keep a value while
+        samplers, designs and every adapter see only the rest
+        (:attr:`dim` shrinks). Fixed parameters keep their range and prior,
+        so the new bank saves and loads them.
+
+        Args:
+            selection: A parameter name or group (``"dend"``), or a list of
+                them. Derived parameters in it are ignored.
+            values: Values for the newly fixed parameters, for example the
+                best ``ParameterSet`` of an earlier fit. Names it does not
+                hold keep their ``value``; names in the bank but not
+                selected are ignored. Defaults to each ``value``.
+
+        Raises:
+            KeyError: If a selection or a key of ``values`` is not in the
+                bank.
+            ValueError: If a value lies outside the parameter's range.
+        """
+        return self._fixed(self._select(selection), values)
+
+    def free(
+        self,
+        selection: str | Sequence[str],
+        values: Mapping[str, Any] | None = None,
+    ) -> ParameterBank:
+        """A new bank in which only the selected parameters are sampled.
+
+        Every sampled parameter outside ``selection`` is fixed, as with
+        :meth:`fix`. Parameters inside it keep their status, so one that was
+        already fixed stays fixed.
+
+        Args:
+            selection: A parameter name or group, or a list of them.
+            values: Values for the parameters this fixes (see :meth:`fix`).
+        """
+        keep = set(self._select(selection))
+        return self._fixed([k for k in self.sampled if k not in keep], values)
+
+    def _fixed(
+        self, names: list[str], values: Mapping[str, Any] | None
+    ) -> ParameterBank:
+        values = {} if values is None else dict(values)
+        unknown = [k for k in values if k not in self._columns]
+        if unknown:
+            raise KeyError(f"values has names that are not in the bank: {unknown}.")
+        out = self.copy()
+        for name in names:
+            p = out.parameters[name]
+            if isinstance(p, (DerivedScalarParameter, DerivedVectorParameter)):
+                continue
+            value = values.get(name, p.value)
+            out.parameters[name] = p._replace(is_sampled=False, value=value)
+        return out
+
+    def _items(self) -> list[Parameter | Setting]:
+        return [*self.parameters.values(), *self.settings.values()]
+
+    def add_parameter(self, name: str, parameter: Parameter | Setting) -> None:
+        """Add a parameter at the end of the canonical order, or a setting."""
+        if name in self.parameters or name in self.settings:
             raise KeyError(f"Parameter '{name}' already exists in the bank.")
+        if isinstance(parameter, Setting):
+            _check_names([*self._columns, name])
+            self.settings[name] = parameter
+            return
+        self._check_parameter(name, parameter)
+        _check_names([*self._columns, name])
         self.parameters[name] = parameter
 
     def add_constraint(
@@ -389,7 +612,7 @@ class ParameterBank:
         return Batch(cols, n)
 
     def _present_order(self, batch: Batch) -> list[str]:
-        return [k for k in self.names if k in batch.columns]
+        return [k for k in self._columns if k in batch.columns]
 
     def _compute_derived_column(self, name: str, batch: Batch) -> np.ndarray:
         param = self.parameters[name]
@@ -403,7 +626,7 @@ class ParameterBank:
         if param.expression is not None:
             assert isinstance(param.function, Expression)
             values = param.function.evaluate_batch(
-                batch.columns, n, scope=set(self.parameters)
+                batch.columns, n, scope=self._scope()
             )
         elif param.vectorized:
             values = np.asarray(param.function(batch.frame(self._present_order(batch))))
@@ -421,8 +644,17 @@ class ParameterBank:
             values = cast_array(values, param.param_type)
         return values
 
+    def _add_settings(self, batch: Batch) -> Batch:
+        for name, setting in self.settings.items():
+            value = setting.value
+            batch.columns[name] = np.full(
+                len(batch), value, dtype=object if value is None else None
+            )
+        return batch
+
     def _complete(self, batch: Batch) -> Batch:
-        """Add derived columns, resolving derived-on-derived dependencies."""
+        """Add settings and derived columns (derived may use derived)."""
+        self._add_settings(batch)
         pending = self.derived_names
         while pending:
             deferred: list[str] = []
@@ -467,7 +699,7 @@ class ParameterBank:
         if len(batch) == 0:
             return out
         order = self._present_order(batch)
-        scope = set(self.parameters)
+        scope = self._scope()
         for j, c in enumerate(self.constraints):
             out[:, j] = as_constraint(c).evaluate(batch, order, scope)
         return out
@@ -521,7 +753,7 @@ class ParameterBank:
         out = np.zeros((len(batch), len(self.constraints)))
         if len(batch):
             order = self._present_order(batch)
-            scope = set(self.parameters)
+            scope = self._scope()
             for j, c in enumerate(self.constraints):
                 out[:, j] = as_constraint(c).violation(batch, order, scope)
         return out[0] if single else out
@@ -724,11 +956,11 @@ class ParameterBank:
                 return arr.reshape(size + (self.dim,))
             return arr
         if size is None:
-            return batch.row(0, self.names)
+            return batch.row(0, self._columns)
         return self._batch_frame(batch)
 
     def _batch_frame(self, batch: Batch) -> pd.DataFrame:
-        return batch.frame(self.names)
+        return batch.frame(self._columns)
 
     def to_array(self, data: Any) -> np.ndarray:
         """Sampled values of ``data`` as an array.
@@ -770,7 +1002,7 @@ class ParameterBank:
         batch = self._complete(Batch(cols, 1))
         if return_array:
             return self._batch_to_array(batch)[0]
-        return batch.row(0, self.names)
+        return batch.row(0, self._columns)
 
     def instance_to_array(self, input: ParameterSet | list[ParameterSet]) -> np.ndarray:
         """Sampled values of one ``ParameterSet`` (1D) or a list of them (2D)."""
@@ -807,7 +1039,7 @@ class ParameterBank:
                 f"Array length {theta.shape} does not match expected theta "
                 f"dimensions {self.dim} ({self.dim_names})."
             )
-        return self._array_to_batch(theta[None, :]).row(0, self.names)
+        return self._array_to_batch(theta[None, :]).row(0, self._columns)
 
     def array_to_dataframe(self, theta: np.ndarray) -> pd.DataFrame:
         """Build a ``DataFrame`` of full parameter sets from a 2D array."""
@@ -816,8 +1048,9 @@ class ParameterBank:
     def instances_to_dataframe(self, instances: list[ParameterSet]) -> pd.DataFrame:
         """Convert ``ParameterSet`` objects to a ``DataFrame``.
 
-        Columns follow the canonical order. Int and bool parameters keep
-        their dtypes; vector parameters are object columns of arrays.
+        Columns follow the canonical order, then the settings (the bank's
+        values). Int and bool parameters keep their dtypes; vector parameters
+        are object columns of arrays.
         """
         if not isinstance(instances, list):
             raise ValueError("Instances must be a list of ParameterSet objects.")
@@ -835,14 +1068,17 @@ class ParameterBank:
                 arr = np.asarray(values)
                 ptype = getattr(param, "param_type", None)
                 cols[name] = cast_array(arr, ptype) if ptype else arr
-        return Batch(cols, len(instances)).frame(self.names)
+        batch = Batch(cols, len(instances))
+        return self._add_settings(batch).frame(self._columns)
 
     def order(self, instance: ParameterSet) -> ParameterSet:
         """Reindex a ``ParameterSet`` to the canonical order."""
         if not isinstance(instance, ParameterSet):
             raise ValueError("Input must be an instance of ParameterSet.")
         try:
-            return instance.reindex(self.names)
+            return instance.reindex(
+                self.names + [k for k in self.settings if k in instance.index]
+            )
         except Exception as e:
             raise ValueError("Error reordering parameters: " + str(e)) from e
 
@@ -1058,6 +1294,11 @@ class ParameterBank:
         print("----------------")
         for name, param in self.parameters.items():
             print(f"{name}: {param}")
+        if self.settings:
+            print("Settings:")
+            print("----------------")
+            for name, setting in self.settings.items():
+                print(f"{name}: {setting}")
         print("Constraints:")
         print("----------------")
         for constraint in self.constraints:

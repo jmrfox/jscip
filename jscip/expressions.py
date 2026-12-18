@@ -9,7 +9,9 @@ strings are saved by :meth:`ParameterBank.to_dict` and restored by
 Expressions are **not** run with ``eval``. They are parsed with :mod:`ast`
 and evaluated by a small interpreter that allows only:
 
-* numbers, ``True``/``False`` and parameter names,
+* numbers, ``True``/``False`` and parameter names, including dotted names
+  of grouped parameters such as ``soma.gNa`` (looked up whole, never as
+  attribute access),
 * ``+ - * / // % **``, unary ``-``/``+``/``not``,
 * comparisons (``< <= > >= == !=``, chained too), ``and``/``or``,
 * ``x if cond else y``,
@@ -128,6 +130,19 @@ _NEGATED: dict[type[ast.cmpop], type[ast.cmpop]] = {
     ast.Eq: ast.NotEq,
     ast.NotEq: ast.Eq,
 }
+
+
+def _dotted(node: ast.Attribute) -> str | None:
+    """``soma.gNa`` as one name, or None unless it is a chain of plain names."""
+    parts = [node.attr]
+    base: ast.AST = node.value
+    while isinstance(base, ast.Attribute):
+        parts.append(base.attr)
+        base = base.value
+    if not isinstance(base, ast.Name):
+        return None
+    parts.append(base.id)
+    return ".".join(reversed(parts))
 
 
 def _numeric(x: Any) -> Any:
@@ -249,6 +264,8 @@ class Expression:
             if node.id in FUNCTIONS:
                 raise ValueError(f"{node.id!r} is a function; call it with ().")
             return {node.id}
+        if isinstance(node, ast.Attribute) and _dotted(node) is not None:
+            return {str(_dotted(node))}
         if isinstance(node, ast.BinOp) and type(node.op) in _BINOPS:
             return self._check(node.left) | self._check(node.right)
         if isinstance(node, ast.UnaryOp) and isinstance(
@@ -367,6 +384,12 @@ class Expression:
             if node.id in CONSTANTS and (ctx.scope is None or node.id not in ctx.scope):
                 return CONSTANTS[node.id]
             raise KeyError(node.id)
+        if isinstance(node, ast.Attribute):
+            # A grouped name such as soma.gNa: one lookup, no getattr.
+            name = str(_dotted(node))
+            if name in values:
+                return values[name]
+            raise KeyError(name)
         if isinstance(node, ast.BinOp):
             return _BINOPS[type(node.op)](
                 _numeric(self._eval(node.left, values, ctx)),

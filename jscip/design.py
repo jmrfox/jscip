@@ -243,4 +243,4 @@ def hypergrid(bank: ParameterBank) -> list[Any]:
         else:
             cols[name] = bank._fixed_column(p, m)
     batch = bank._complete(Batch(cols, m))
-    return batch.rows(bank.names)
+    return batch.rows(bank._columns)

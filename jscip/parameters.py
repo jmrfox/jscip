@@ -682,16 +682,22 @@ class IndependentScalarParameter(IndependentParameter):
 
     def copy(self) -> IndependentScalarParameter:
         """Return a copy with the same configuration."""
-        return IndependentScalarParameter(
-            value=self._value,
-            is_sampled=self._is_sampled,
-            range=self._range,
-            distribution=self._distribution,
-            scale=self._scale,
-            grid_points=self._grid_points,
-            grid_scale=self._grid_scale,
-            param_type=self._param_type,
-        )
+        return self._replace()
+
+    def _replace(self, **changes: Any) -> IndependentScalarParameter:
+        """A copy with some constructor arguments changed."""
+        kwargs: dict[str, Any] = {
+            "value": self._value,
+            "is_sampled": self._is_sampled,
+            "range": self._range,
+            "distribution": self._distribution,
+            "scale": self._scale,
+            "grid_points": self._grid_points,
+            "grid_scale": self._grid_scale,
+            "param_type": self._param_type,
+        }
+        kwargs.update(changes)
+        return IndependentScalarParameter(**kwargs)
 
 
 class DerivedScalarParameter(DerivedParameter):
@@ -1223,17 +1229,99 @@ class IndependentVectorParameter(IndependentParameter):
 
     def copy(self) -> IndependentVectorParameter:
         """Return a copy with the same configuration."""
-        return IndependentVectorParameter(
-            value=self._value.copy(),
-            is_sampled=self._is_sampled,
-            range=(
+        return self._replace()
+
+    def _replace(self, **changes: Any) -> IndependentVectorParameter:
+        """A copy with some constructor arguments changed."""
+        kwargs: dict[str, Any] = {
+            "value": self._value.copy(),
+            "is_sampled": self._is_sampled,
+            "range": (
                 None
                 if self._range is None
                 else (self._range[0].copy(), self._range[1].copy())
             ),
-            distribution=self._distribution,
-            cov=None if self._cov is None else self._cov.copy(),
-            mean=None if self._mean is None else self._mean.copy(),
-            scale=self._scale,
-            param_type=self._param_type,
+            "distribution": self._distribution,
+            "cov": None if self._cov is None else self._cov.copy(),
+            "mean": None if self._mean is None else self._mean.copy(),
+            "scale": self._scale,
+            "param_type": self._param_type,
+        }
+        kwargs.update(changes)
+        return IndependentVectorParameter(**kwargs)
+
+
+def _setting_value(value: Any) -> Any:
+    if isinstance(value, np.generic):
+        value = value.item()
+    if value is not None and not isinstance(value, (str, bool, int, float)):
+        raise ValueError(
+            f"A Setting holds a number, string, bool or None, got {value!r}."
         )
+    return value
+
+
+class Setting:
+    """A fixed option of the model or simulator, such as ``dt`` or a solver.
+
+    A setting is part of the bank and of every ``ParameterSet`` and
+    ``DataFrame`` the bank produces, and it is saved with the bank. It is
+    never sampled or optimized: it has no range or prior and does not count
+    in :attr:`ParameterBank.dim`. Expressions may use numeric settings, for
+    example ``"3 ** ((celsius - 6.3) / 10)"``.
+
+    Put settings in the bank's ``parameters`` mapping (or add one with
+    :meth:`ParameterBank.add_parameter`); the bank keeps them in
+    :attr:`ParameterBank.settings`.
+
+    Args:
+        value: A number, string, bool or None.
+        description: Optional free text.
+        unit: Optional unit text, such as ``"ms"``.
+
+    Example:
+        >>> Setting(0.025, unit="ms", description="integration step")
+        Setting(0.025, unit='ms', description='integration step')
+    """
+
+    def __init__(
+        self,
+        value: Any,
+        description: str | None = None,
+        unit: str | None = None,
+    ) -> None:
+        self.value = value
+        self.description = description
+        self.unit = unit
+
+    @property
+    def value(self) -> Any:
+        """The setting's value."""
+        return self._value
+
+    @value.setter
+    def value(self, value: Any) -> None:
+        self._value = _setting_value(value)
+
+    def __repr__(self) -> str:
+        extra = ""
+        if self.unit is not None:
+            extra += f", unit={self.unit!r}"
+        if self.description is not None:
+            extra += f", description={self.description!r}"
+        return f"Setting({self._value!r}{extra})"
+
+    __str__ = __repr__
+
+    def to_config(self) -> dict[str, Any]:
+        """Describe this setting as a JSON-compatible dict."""
+        out: dict[str, Any] = {"type": "setting", "value": self._value}
+        if self.unit is not None:
+            out["unit"] = self.unit
+        if self.description is not None:
+            out["description"] = self.description
+        return out
+
+    def copy(self) -> Setting:
+        """Return a copy."""
+        return Setting(self._value, description=self.description, unit=self.unit)

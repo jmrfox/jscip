@@ -33,7 +33,12 @@ class Batch:
         data: dict[str, Any] = {}
         for name in names:
             col = self.columns[name]
-            data[name] = col[i].copy() if col.ndim == 2 else col[i].item()
+            if col.ndim == 2:
+                data[name] = col[i].copy()
+            else:
+                value = col[i]
+                # Plain Python scalars; object columns (None) already are.
+                data[name] = value.item() if isinstance(value, np.generic) else value
         return ParameterSet(data, dtype=object)
 
     def rows(self, order: Iterable[str] | None = None) -> list[ParameterSet]:
