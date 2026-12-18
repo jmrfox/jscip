@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Run records and results studies** (`jscip.runs`; `Study` needs the new
+  `store` extra, which installs pyarrow). `RunRecord.capture()` records what
+  produced a run: seed, start time, host, Python and package versions, the
+  git commit and dirty flag of your code, the bank and free-form tags; it
+  saves to JSON. `Study(path, bank)` is a folder that keeps every evaluated
+  parameter set with its outputs (numbers as columns, arrays such as voltage
+  traces as list columns), `status`, `error`, wall time and run id, in
+  Parquet files that parallel threads and processes write without sharing.
+  `study.done(design)` resumes a run after a crash, `to_dataframe()` loads
+  everything, `runs()` lists the records and `Study.merge` combines studies
+  from several machines. Opening a study with a different bank raises
+  unless `allow_bank_change=True`. New guide page: "Recording runs and
+  results".
+
 ## 0.3.0 (2026-12-17)
 
 The adapters release: Optuna, pymoo, CMA-ES, SALib, BluePyOpt, DEAP and sbi

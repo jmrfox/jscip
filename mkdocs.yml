@@ -40,6 +40,7 @@ nav:
       - Derived and vector parameters: guide/derived-and-vectors.md
       - Sampling and designs: guide/sampling.md
       - Saving and loading: guide/saving.md
+      - Recording runs and results: guide/runs.md
   - Adapters:
       - adapters/index.md
       - Optuna: adapters/optuna.md
@@ -59,6 +60,7 @@ nav:
       - Transforms: api/transforms.md
       - Designs: api/design.md
       - Saving and loading: api/io.md
+      - Runs and studies: api/runs.md
       - Adapters: api/adapters.md
   - Migrating from 0.1: migrating.md
   - Changelog: changelog.md

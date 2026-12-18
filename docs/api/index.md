@@ -27,6 +27,7 @@ from jscip import (
 | [Transforms](transforms.md) | The unit-cube maps |
 | [Designs](design.md) | Sobol, Latin hypercube, Halton and grid designs |
 | [Saving and loading](io.md) | The file format |
+| [Runs and studies](runs.md) | `RunRecord` and `Study`, from `jscip.runs` |
 | [Adapters](adapters.md) | Optuna, SALib, BluePyOpt, DEAP, pymoo, CMA-ES and sbi |
 
 In day-to-day use you need only the bank and the parameter classes. The bank has a method for everything in the other modules.

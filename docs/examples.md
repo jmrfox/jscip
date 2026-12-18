@@ -127,6 +127,20 @@ JSON round trip, and what to do with Python functions.
 --8<-- "examples/output/saving.txt"
 ```
 
+### Recording a scan, and resuming it
+
+A Hodgkin-Huxley scan written to a study, stopped halfway and resumed. Needs the `store` extra.
+
+??? example "examples/study_hh_scan.py"
+
+    ```python
+    --8<-- "examples/study_hh_scan.py"
+    ```
+
+```text title="Output"
+--8<-- "examples/output/study_hh_scan.txt"
+```
+
 ## Fits and analysis
 
 ### SciPy: fit a voltage trace

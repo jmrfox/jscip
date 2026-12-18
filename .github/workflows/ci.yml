@@ -185,6 +185,30 @@ jobs:
       - name: Run example
         run: python examples/sbi_passive_membrane.py
 
+  store:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # The oldest pyarrow we support, and the newest.
+        include:
+          - { python-version: '3.12', pyarrow: 'pyarrow==18.0.0' }
+          - { python-version: '3.13', pyarrow: 'pyarrow' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install dependencies
+        run: |
+          python -m pip install -U pip
+          pip install -U pytest
+          pip install ".[store]" "${{ matrix.pyarrow }}"
+          python -c "import pyarrow"  # the tests skip without it
+      - name: Run tests
+        run: pytest -v test/test_runs_record.py test/test_runs_study.py
+      - name: Run example
+        run: python examples/study_hh_scan.py
+
   docs:
     runs-on: ubuntu-latest
     steps:
@@ -196,7 +220,7 @@ jobs:
         run: |
           python -m pip install -U pip
           pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install ".[yaml,optuna,salib,bluepyopt,deap,pymoo,cma,sbi]" --group docs
+          pip install ".[yaml,optuna,salib,bluepyopt,deap,pymoo,cma,sbi,store]" --group docs
       - name: Run the code in the docs and the examples
         run: pytest -v test/test_docs.py
         env:
