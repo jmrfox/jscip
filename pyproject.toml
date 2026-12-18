@@ -50,6 +50,7 @@ pymoo = ["pymoo>=0.6.1.6"]
 deap = ["deap>=1.4"]
 bluepyopt = ["bluepyopt>=1.14", "deap>=1.4"]
 sbi = ["sbi>=0.26"]
+store = ["pyarrow>=18.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["test"]
@@ -108,6 +109,10 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 module = "jscip.adapters.pymoo"
 disallow_subclassing_any = false  # pymoo has no type information
+
+[[tool.mypy.overrides]]
+module = "pyarrow.*"
+ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = "yaml.*"
