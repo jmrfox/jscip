@@ -30,11 +30,11 @@ Thank you for your interest in contributing to JSCIP! This document provides gui
 
 3. **Install dependencies:**
    ```bash
-   # Using uv (recommended)
-   uv pip install -e ".[dev]"
-   
-   # Or using pip
-   pip install -e ".[dev]"
+   # Using uv (recommended): installs jscip and the dev tools
+   uv sync --extra yaml
+
+   # Or using pip 25.1 or later
+   pip install -e ".[yaml]" --group dev
    ```
 
 ### Development Tools
@@ -73,7 +73,7 @@ Run the test suite before submitting:
 
 ```bash
 # Run all tests
-uv run test
+uv run pytest
 
 # Run specific test file
 uv run pytest test/test_parameter_bank.py
@@ -81,6 +81,23 @@ uv run pytest test/test_parameter_bank.py
 # Run with coverage
 uv run pytest --cov=jscip
 ```
+
+### Documentation
+
+Install the docs tools and every adapter, then preview the site:
+
+```bash
+uv sync --group docs --all-extras
+uv run mkdocs serve
+```
+
+`test/test_docs.py` runs every `python` block and every example, and compares what they print with the output shown. After changing one, rewrite the shown output and check the diff:
+
+```bash
+UPDATE_DOCS=1 uv run pytest test/test_docs.py   # PowerShell: $env:UPDATE_DOCS=1; uv run pytest test/test_docs.py
+```
+
+A new adapter needs a page in `docs/adapters/`, a row in `docs/adapters/index.md`, its extra in `docs/getting-started.md`, an entry in `docs/api/adapters.md` and an example in `docs/examples.md`. The top of `test/test_docs.py` explains how to mark output that varies, or a block that cannot run.
 
 ## Contribution Guidelines
 
@@ -109,7 +126,7 @@ uv run pytest --cov=jscip
 
 - **Type hints**: All public APIs must have complete type annotations
 - **Docstrings**: Use Google-style docstrings for all public methods and classes
-- **Line length**: Maximum 100 characters (configured in ruff)
+- **Line length**: 88 characters, applied by `ruff format`
 - **Imports**: Use `from __future__ import annotations` and organize imports properly
 
 ### Testing Standards
@@ -149,14 +166,20 @@ uv run pytest --cov=jscip
 ```
 jscip/
 ├── jscip/                 # Main package
-│   ├── __init__.py       # Package exports
+│   ├── bank.py           # ParameterBank
 │   ├── parameters.py     # Parameter classes
-│   ├── parameter_bank.py # ParameterBank class
-│   ├── parameter_set.py  # ParameterSet class
-│   └── hypergrid.py      # HyperGrid class
-├── test/                 # Test suite
-├── examples/             # Usage examples
-├── docs/                 # Documentation
+│   ├── parameter_set.py  # ParameterSet
+│   ├── distributions.py  # Priors
+│   ├── constraints.py    # Constraint
+│   ├── expressions.py    # Safe expression strings
+│   ├── transforms.py     # Unit-cube maps
+│   ├── design.py         # Sobol, LHS, Halton and grid designs
+│   ├── io.py             # Dict, JSON and YAML
+│   └── adapters/         # Optional adapters, one module per package
+├── test/                 # Test suite; test_docs.py runs the docs and examples
+├── examples/             # Example scripts; output/ holds what they print
+├── docs/                 # Documentation pages (mkdocs.yml has the navigation)
+├── tools/                # Helpers for building the docs
 └── pyproject.toml       # Project configuration
 ```
 

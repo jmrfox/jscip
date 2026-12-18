@@ -1,6 +1,6 @@
 """Global sensitivity analysis of a bank's parameters with SALib.
 
-Needs the optional extra: ``pip install jscip[salib]``::
+Needs the ``salib`` extra. A typical use, where ``simulate`` is your model::
 
     df = sample(bank, "sobol", 1024, seed=0)      # full parameter sets
     Y = [simulate(ps) for _, ps in df.iterrows()]  # one output per row

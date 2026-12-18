@@ -1,0 +1,7 @@
+1. Sampled (1000, 5) - median g_Na: 0.184
+2. Array (1000, 4) with columns ['g_Na', 'g_K', 'E_L', 'n_seg']
+3. log_prob: [-1.21 -3.78 -4.43]
+4. The middle of the unit cube: [ 1.e-01  1.e-02 -6.e+01  5.e+00]
+5. sobol: 47 of 64 points satisfy the constraint
+5. lhs: 47 of 64 points satisfy the constraint
+5. halton: 45 of 64 points satisfy the constraint

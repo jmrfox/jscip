@@ -1040,14 +1040,14 @@ class ParameterBank:
     def to_yaml(
         self, path: Any = None, callables: Literal["error", "skip"] = "error"
     ) -> str:
-        """Serialize to YAML (needs ``pip install jscip[yaml]``)."""
+        """Serialize to YAML (needs the ``yaml`` extra)."""
         from .io import to_yaml
 
         return to_yaml(self, path, callables=callables)
 
     @classmethod
     def from_yaml(cls, source: Any) -> ParameterBank:
-        """Load from a YAML string or path (needs ``jscip[yaml]``)."""
+        """Load from a YAML string or path (needs the ``yaml`` extra)."""
         from .io import from_yaml
 
         return from_yaml(source)

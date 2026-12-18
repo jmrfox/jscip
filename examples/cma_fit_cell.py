@@ -1,19 +1,25 @@
-"""Fit a passive cell to a voltage trace with CMA-ES (pip install "jscip[cma]").
+"""Fit a passive cell to a voltage trace with CMA-ES.
 
 The cell's response to a current step depends on its leak conductance,
 capacitance and resting potential. The first two span decades in SI units, so
 the bank puts them on a log scale.
+
+Expected output: an RMS error near the 0.2 mV of noise from both methods, and
+fitted values close to the true ones.
+
+Needs the cma extra.
 """
 
 import importlib.util
 import sys
 
 import numpy as np
+from neuron_models import step_response
 
 from jscip import DerivedScalarParameter, IndependentScalarParameter, ParameterBank
 
 if importlib.util.find_spec("cma") is None:
-    print('Skipped: needs pip install "jscip[cma]"')
+    print("Skipped: this example needs the cma extra")
     sys.exit()
 
 from jscip.adapters.cma import BankCMA, minimize
@@ -39,8 +45,7 @@ t = np.linspace(0, 0.1, 200)
 
 
 def simulate(ps):
-    rise = 1 - np.exp(-t / ps["tau_m"])
-    return ps["E_L"] + ps["I_step"] / ps["g_leak"] * rise
+    return step_response(t, 1 / ps["g_leak"], ps["tau_m"], ps["E_L"], ps["I_step"])
 
 
 truth = bank.array_to_instance(np.array([5e-9, 1e-10, -0.070]))

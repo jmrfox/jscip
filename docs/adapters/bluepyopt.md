@@ -3,7 +3,7 @@
 [BluePyOpt](https://github.com/BlueBrain/BluePyOpt) fits neuron models with multi-objective genetic algorithms. `BankEvaluator` lets its optimisers search a jscip bank.
 
 ```bash
-pip install "jscip[bluepyopt]"
+pip install "jscip[bluepyopt] @ git+https://github.com/jmrfox/jscip.git"
 ```
 
 NEURON is not required.
@@ -16,31 +16,52 @@ Write a function that takes a `ParameterSet` and returns one score per objective
 import numpy as np
 from bluepyopt.deapext.optimisations import IBEADEAPOptimisation
 
-from jscip import DerivedScalarParameter, IndependentScalarParameter, ParameterBank
-from jscip.adapters.bluepyopt import BankEvaluator, hof_to_dataframe, individual_to_instance
+from jscip import (
+    DerivedScalarParameter,
+    IndependentScalarParameter,
+    ParameterBank,
+)
+from jscip.adapters.bluepyopt import (
+    BankEvaluator,
+    hof_to_dataframe,
+    individual_to_instance,
+)
 
 # A passive cell, in SI units.
 bank = ParameterBank(
     {
-        "g_leak": IndependentScalarParameter(5e-9, is_sampled=True, range=(1e-10, 1e-6), scale="log"),
-        "g_h": IndependentScalarParameter(1e-9, is_sampled=True, range=(1e-12, 1e-7), scale="log"),
-        "C_m": IndependentScalarParameter(1e-10, is_sampled=True, range=(1e-12, 1e-9), scale="log"),
+        "g_leak": IndependentScalarParameter(
+            5e-9, is_sampled=True, range=(1e-10, 1e-6), scale="log"
+        ),
+        "g_h": IndependentScalarParameter(
+            1e-9, is_sampled=True, range=(1e-12, 1e-7), scale="log"
+        ),
+        "C_m": IndependentScalarParameter(
+            1e-10, is_sampled=True, range=(1e-12, 1e-9), scale="log"
+        ),
         "g_tot": DerivedScalarParameter("g_leak + g_h"),
     },
     constraints=["g_h < g_leak"],
 )
 
+
 def scores(ps):
     r_in = 1 / ps["g_tot"]
     tau = ps["C_m"] / ps["g_tot"]
-    return [abs(r_in - 1e8) / 1e7, abs(tau - 0.020) / 0.002]   # in standard deviations
+    return [
+        abs(r_in - 1e8) / 1e7,
+        abs(tau - 0.020) / 0.002,
+    ]  # in standard deviations
+
 
 evaluator = BankEvaluator(bank, scores, ["R_in", "tau_m"])
 opt = IBEADEAPOptimisation(evaluator=evaluator, offspring_size=40, seed=1)
 population, hof, log, history = opt.run(max_ngen=40)
 
-best = individual_to_instance(bank, hof[0])                         # a ParameterSet
-df = hof_to_dataframe(bank, hof, objective_names=["R_in", "tau_m"]) # parameters and scores
+best = individual_to_instance(bank, hof[0])  # a ParameterSet
+df = hof_to_dataframe(
+    bank, hof, objective_names=["R_in", "tau_m"]
+)  # parameters and scores
 ```
 
 `scores` can also return a dict keyed by objective name, or a plain number when there is one objective.
@@ -69,6 +90,7 @@ opt.run(max_ngen=40, parent_population=start)
 
 If you already have a `bluepyopt.ephys` `CellEvaluator` (cell model, protocols, eFEL objectives, simulator), call it from the objective function. This part needs NEURON.
 
+<!-- docs-test: skip (needs NEURON and a cell model) -->
 ```python
 # cell_evaluator = bluepyopt.ephys.evaluators.CellEvaluator(
 #     cell_model=cell, param_names=["gnabar_hh", "gkbar_hh"],
@@ -77,17 +99,23 @@ If you already have a `bluepyopt.ephys` `CellEvaluator` (cell model, protocols, 
 bank = ParameterBank(
     {
         # S/cm2, the unit of NEURON's hh mechanism.
-        "gnabar_hh": IndependentScalarParameter(0.12, is_sampled=True, range=(1e-2, 1.0), scale="log"),
-        "gkbar_hh": IndependentScalarParameter(0.036, is_sampled=True, range=(1e-3, 0.1), scale="log"),
+        "gnabar_hh": IndependentScalarParameter(
+            0.12, is_sampled=True, range=(1e-2, 1.0), scale="log"
+        ),
+        "gkbar_hh": IndependentScalarParameter(
+            0.036, is_sampled=True, range=(1e-3, 0.1), scale="log"
+        ),
     },
     constraints=["gnabar_hh > gkbar_hh"],
 )
+
 
 def simulate(ps):
     cell_evaluator.sim.initialize()
     return cell_evaluator.evaluate_with_dicts(
         {name: float(ps[name]) for name in cell_evaluator.param_names}
     )
+
 
 names = [objective.name for objective in cell_evaluator.objectives]
 evaluator = BankEvaluator(bank, simulate, names)

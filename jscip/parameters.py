@@ -825,6 +825,7 @@ class DerivedVectorParameter(DerivedParameter):
         return result
 
     def to_config(self) -> dict[str, Any]:
+        """Always raises ``ValueError``: a Python callable cannot be saved."""
         raise ValueError(
             "DerivedVectorParameter wraps a Python callable and cannot be "
             "serialized; re-attach it after loading."

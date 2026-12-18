@@ -18,23 +18,20 @@ stored by its scipy name and arguments when serialized.
 
 Supported ``kind`` values and their keys:
 
-==================  ======================  ===============
-kind                keys                    parameter type
-==================  ======================  ===============
-``uniform``         ``low``, ``high``       float
-``loguniform``      ``low``, ``high``       float
-``normal``          ``loc``, ``scale``      float
-``lognormal``       ``s``, ``scale``        float
-``expon``           ``scale``               float
-``gamma``           ``a``, ``scale``        float
-``beta``            ``a``, ``b``            float
-``bernoulli``       ``p``                   bool
-``poisson``         ``mu``                  int
-``binomial``        ``n``, ``p``            int
-``randint``         ``low``, ``high``       int (inclusive)
-``scipy``           ``name``, ``args``,     float or int
-                    ``kwds``
-==================  ======================  ===============
+| kind         | keys                   | parameter type  |
+| ------------ | ---------------------- | --------------- |
+| `uniform`    | `low`, `high`          | float           |
+| `loguniform` | `low`, `high`          | float           |
+| `normal`     | `loc`, `scale`         | float           |
+| `lognormal`  | `s`, `scale`           | float           |
+| `expon`      | `scale`                | float           |
+| `gamma`      | `a`, `scale`           | float           |
+| `beta`       | `a`, `b`               | float           |
+| `bernoulli`  | `p`                    | bool            |
+| `poisson`    | `mu`                   | int             |
+| `binomial`   | `n`, `p`               | int             |
+| `randint`    | `low`, `high`          | int (inclusive) |
+| `scipy`      | `name`, `args`, `kwds` | float or int    |
 
 ``uniform``/``loguniform``/``randint`` may omit ``low``/``high`` when the
 parameter has a ``range``. When a parameter has both a distribution and a
@@ -194,6 +191,7 @@ def _plain(value: Any) -> Any:
 
 
 def is_discrete(dist: Any) -> bool:
+    """Whether ``dist`` is a frozen discrete ``scipy.stats`` distribution."""
     return isinstance(getattr(dist, "dist", None), stats.rv_discrete)
 
 

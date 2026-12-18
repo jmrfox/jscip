@@ -1,0 +1,4 @@
+1. Same samples after loading: True
+2. Functions cannot be saved: Cannot serialize parameter 'is_slow'
+3. With callables='skip': ['g_L', 'C_m', 'tau_m']
+   after adding it again: ['g_L', 'C_m', 'tau_m', 'is_slow']

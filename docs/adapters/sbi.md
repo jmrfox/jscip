@@ -3,7 +3,7 @@
 [`sbi`](https://sbi.readthedocs.io) estimates the posterior distribution of a simulator's parameters by training a neural network on simulations. `jscip.adapters.sbi` gives it the two things it needs from a `ParameterBank`: a prior and a simulator. It also turns posterior samples back into full parameter sets.
 
 ```bash
-pip install "jscip[sbi]"
+pip install "jscip[sbi] @ git+https://github.com/jmrfox/jscip.git"
 ```
 
 ## Example: a passive membrane
@@ -46,7 +46,7 @@ samples = posterior.sample((1000,), x=x_observed)
 df = samples_to_dataframe(bank, samples, space="unit")  # gL, cm and tau, in SI units
 ```
 
-[`examples/sbi_passive_membrane.py`](https://github.com/jmrfox/jscip/blob/main/examples/sbi_passive_membrane.py) is a complete script.
+The [gallery example](../examples.md#sbi-infer-a-passive-membrane) is a complete script.
 
 ## Choosing a space
 

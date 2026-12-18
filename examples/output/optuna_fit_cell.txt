@@ -1,0 +1,5 @@
+trials: {'COMPLETE': 194, 'PRUNED': 6}
+best of the 23 design points: 6.75 mV
+best after TPE: 1.06 mV
+R_in: fitted 2.12e+08, true 2e+08
+tau: fitted 0.0185, true 0.02

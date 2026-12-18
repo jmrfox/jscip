@@ -1,6 +1,6 @@
 """CMA-ES (``pycma``) adapter: fit a bank's sampled parameters.
 
-Install with ``pip install jscip[cma]``. Three entry points, from least to most
+Needs the ``cma`` extra. Three entry points, from least to most
 automatic:
 
 * :func:`cma_options` describes a bank to pycma (start, step size, bounds,

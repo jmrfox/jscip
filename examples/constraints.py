@@ -1,127 +1,64 @@
-"""Constraint handling example for jscip.
+"""Keep only the parameter sets that make sense.
 
-This example demonstrates:
-- Defining constraints on parameter combinations
-- Sampling with constraint satisfaction
-- Handling constraint failures
-- Validating parameter sets
+Shows the three ways to write a constraint, how to check one parameter set,
+and the error you get when almost nothing passes.
+
+Expected output: every sample satisfies the constraints, the bad cell is
+infeasible with log_prob -inf, and the impossible bank raises an error.
 """
 
-import numpy as np
-
 from jscip import (
+    Constraint,
+    ConstraintSamplingError,
     DerivedScalarParameter,
     IndependentScalarParameter,
     ParameterBank,
-    ParameterSet,
-)
-
-# Define parameters for a simple physics problem
-# We want to ensure total energy stays within bounds
-potential_energy = IndependentScalarParameter(
-    value=50.0, is_sampled=True, range=(0.0, 100.0)
-)
-kinetic_energy = IndependentScalarParameter(
-    value=30.0, is_sampled=True, range=(0.0, 100.0)
 )
 
 
-def compute_total_energy(params: ParameterSet) -> float:
-    """Total energy is sum of potential and kinetic"""
-    return float(params["potential_energy"] + params["kinetic_energy"])
+def spikes_are_possible(ps):
+    """A plain function gets one ParameterSet and returns a bool."""
+    return bool(ps["g_Na"] > 2 * ps["g_K"])
 
 
-total_energy = DerivedScalarParameter(compute_total_energy)
+def leak_is_small(df):
+    """A vectorized function gets a DataFrame and returns one bool per row."""
+    return df["g_L"] < 0.05 * df["g_K"]
 
-print("=" * 60)
-print("Constraint Handling Example")
-print("=" * 60)
 
-# Create bank with constraints
 bank = ParameterBank(
-    parameters={
-        "potential_energy": potential_energy,
-        "kinetic_energy": kinetic_energy,
-        "total_energy": total_energy,
+    {
+        # S/cm2, as in NEURON's hh mechanism
+        "g_Na": IndependentScalarParameter(
+            0.12, is_sampled=True, range=(0.01, 1.0), scale="log"
+        ),
+        "g_K": IndependentScalarParameter(
+            0.036, is_sampled=True, range=(0.001, 0.1), scale="log"
+        ),
+        "g_L": IndependentScalarParameter(
+            3e-4, is_sampled=True, range=(1e-5, 1e-2), scale="log"
+        ),
+        "tau_ms": DerivedScalarParameter("1e-3 / g_L"),  # for 1 uF/cm2
     },
     constraints=[
-        # Total energy must be between 40 and 120
-        lambda ps: ps["total_energy"] >= 40.0,
-        lambda ps: ps["total_energy"] <= 120.0,
-        # Kinetic energy must be at least 20% of total
-        lambda ps: ps["kinetic_energy"] >= 0.2 * ps["total_energy"],
+        "tau_ms > 1 and tau_ms < 50",  # an expression: fast, and can be saved
+        spikes_are_possible,
+        Constraint(leak_is_small, vectorized=True),
     ],
-    max_attempts=100,
 )
 
-print("\n1. Sampling with constraints:")
-print("   Constraints:")
-print("   - Total energy between 40 and 120")
-print("   - Kinetic energy >= 20% of total energy")
+df = bank.sample(1000, seed=0)
+print("1. Sampled", len(df), "sets; all feasible:", bool(bank.is_feasible(df).all()))
 
-# Sample valid configurations
-samples = bank.sample(size=10)
-print(f"\n   Successfully sampled {len(samples)} valid configurations:")
-print(samples[["potential_energy", "kinetic_energy", "total_energy"]].head())
+print("\n2. Check one set, constraint by constraint:")
+bad = bank.get_default_values()
+bad["g_Na"] = 0.05
+print("   each constraint:", bank.evaluate_constraints(bad))
+print("   feasible:", bank.is_feasible(bad), " log_prob:", bank.log_prob(bad))
 
-# Verify constraints are satisfied
-print("\n2. Verifying constraints:")
-for idx, row in samples.head(3).iterrows():
-    ps = row
-    total = ps["total_energy"]
-    ke_ratio = ps["kinetic_energy"] / total
-    print(f"   Sample {idx}: Total={total:.1f}, KE ratio={ke_ratio:.2%}")
-
-# Check log probability
-print("\n3. Log probability (uniform prior):")
-valid_sample = samples.iloc[0]
-# Convert DataFrame row to ParameterSet for log_prob
-valid_param_set = ParameterSet(valid_sample.to_dict())
-log_prob_result = bank.log_prob([valid_param_set])
-if isinstance(log_prob_result, np.ndarray):
-    log_prob_result = log_prob_result[0]
-print(f"   Valid sample: {log_prob_result:.1f}")
-
-# Create an invalid sample (violates constraints)
-invalid_sample = valid_sample.copy()
-invalid_sample["kinetic_energy"] = 5.0  # Too low relative to total
-invalid_sample["total_energy"] = 55.0
-invalid_param_set = ParameterSet(invalid_sample.to_dict())
-log_prob_invalid = bank.log_prob([invalid_param_set])
-if isinstance(log_prob_invalid, np.ndarray):
-    log_prob_invalid = log_prob_invalid[0]
-print(f"   Invalid sample: {log_prob_invalid:.1f}")
-
-# Demonstrate constraint failure handling
-print("\n4. Handling impossible constraints:")
-impossible_bank = ParameterBank(
-    parameters={
-        "x": IndependentScalarParameter(0.5, is_sampled=True, range=(0.0, 1.0)),
-    },
-    constraints=[
-        lambda ps: ps["x"] > 10.0,  # Impossible!
-    ],
-    max_attempts=5,
-)
-
+print("\n3. A constraint that is never met raises an error:")
+bank.add_constraint("g_Na < 0.01")
 try:
-    impossible_bank.sample()
-except RuntimeError as e:
-    print(f"   Expected error: {e}")
-
-# Using satisfies method
-print("\n5. Manual constraint checking:")
-test_sample = bank.sample()
-
-
-def custom_constraint(ps: ParameterSet) -> bool:
-    return float(ps["potential_energy"]) > float(ps["kinetic_energy"])
-
-
-satisfies = test_sample.satisfies(custom_constraint)
-print(f"   PE > KE? {satisfies}")
-print(
-    f"   PE={test_sample['potential_energy']:.1f}, KE={test_sample['kinetic_energy']:.1f}"
-)
-
-print("\n" + "=" * 60)
+    bank.sample(10, seed=0)
+except ConstraintSamplingError as e:
+    print(f"   accepted {e.accepted} of {e.drawn} draws")

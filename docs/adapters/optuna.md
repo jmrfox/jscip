@@ -1,10 +1,12 @@
 # Optuna
 
-`jscip.adapters.optuna` runs [Optuna](https://optuna.org) studies (TPE, NSGA-II and Optuna's other samplers) over a [`ParameterBank`](../index.md). Your function receives a complete `ParameterSet`. The adapter handles the search space, the constraints and the results.
+`jscip.adapters.optuna` runs [Optuna](https://optuna.org) studies (TPE, NSGA-II and Optuna's other samplers) over a [`ParameterBank`](../guide/parameters.md). Your function receives a complete `ParameterSet`. The adapter handles the search space, the constraints and the results.
 
 ```bash
-pip install ".[optuna]"     # from a clone of jscip; Optuna 4.0 or later
+pip install "jscip[optuna] @ git+https://github.com/jmrfox/jscip.git"
 ```
+
+This needs Optuna 4.0 or later.
 
 ## Quick start
 
@@ -12,37 +14,56 @@ This toy loss only looks at the membrane time constant, so many conductance pair
 
 ```python
 import optuna
-from jscip import DerivedScalarParameter, IndependentScalarParameter, ParameterBank
+from jscip import (
+    DerivedScalarParameter,
+    IndependentScalarParameter,
+    ParameterBank,
+)
 from jscip.adapters.optuna import (
-    enqueue_design, make_objective, study_to_dataframe, suggest,
+    enqueue_design,
+    make_objective,
+    study_to_dataframe,
+    suggest,
 )
 
 bank = ParameterBank(
     {
         # Siemens, spanning decades: searched on a log scale.
-        "g_leak": IndependentScalarParameter(1e-9, is_sampled=True, range=(1e-11, 1e-7), scale="log"),
-        "g_K": IndependentScalarParameter(1e-9, is_sampled=True, range=(1e-11, 1e-7), scale="log"),
-        "C_m": IndependentScalarParameter(5e-11, is_sampled=True, range=(1e-11, 1e-9), scale="log"),
-        "E_K": IndependentScalarParameter(-0.090),            # fixed
+        "g_leak": IndependentScalarParameter(
+            1e-9, is_sampled=True, range=(1e-11, 1e-7), scale="log"
+        ),
+        "g_K": IndependentScalarParameter(
+            1e-9, is_sampled=True, range=(1e-11, 1e-7), scale="log"
+        ),
+        "C_m": IndependentScalarParameter(
+            5e-11, is_sampled=True, range=(1e-11, 1e-9), scale="log"
+        ),
+        "E_K": IndependentScalarParameter(-0.090),  # fixed
         "tau": DerivedScalarParameter("C_m / (g_leak + g_K)"),  # derived
     },
     constraints=["tau > 0.001 and tau < 0.1"],
 )
 
-def loss(ps):                       # ps is a full ParameterSet
+
+def loss(ps):  # ps is a full ParameterSet
     return abs(ps["tau"] - 0.02)
 
+
 study = optuna.create_study(sampler=optuna.samplers.TPESampler(seed=0))
-enqueue_design(study, bank, 32, seed=0)  # first trials: points that follow the priors
+enqueue_design(
+    study, bank, 32, seed=0
+)  # first trials: points that follow the priors
 study.optimize(make_objective(bank, loss), n_trials=200)
 
-best = suggest(bank, study.best_trial)   # the best ParameterSet
-df = study_to_dataframe(bank, study)     # one row per trial, derived values included
+best = suggest(bank, study.best_trial)  # the best ParameterSet
+df = study_to_dataframe(
+    bank, study
+)  # one row per trial, derived values included
 ```
 
 `suggest` on a finished trial reads back that trial's values; it does not ask for new ones. `study_to_dataframe` leaves out trials that never got all their parameters (still queued, or failed early) and failed trials whose derived values cannot be computed. It raises an error if a completed trial lacks one of the bank's parameters.
 
-[`examples/optuna_fit_cell.py`](https://github.com/jmrfox/jscip/blob/main/examples/optuna_fit_cell.py) fits a voltage trace this way.
+The [gallery example](../examples.md#optuna-fit-a-voltage-trace) fits a voltage trace this way.
 
 ## What carries over from the bank
 
@@ -60,9 +81,11 @@ Every sampled parameter needs finite bounds. If its prior is unbounded, give it 
 **Non-uniform priors do not carry over.** Optuna search spaces have only bounds and a scale, so a normal prior on a range is searched as if it were uniform there. The exception is a `loguniform` prior, which a log scale expresses exactly. For a wide `lognormal` prior, set `scale="log"` and a positive `range` so that small values are searched properly. To use the prior, start the study from it:
 
 ```python
-enqueue_design(study, bank, 32, method="sobol", seed=0)   # or "lhs", "halton"
-enqueue_design(study, bank, 3, method="grid")               # 3 points per dimension
-enqueue_design(study, bank, 32, method="prior", seed=0)   # random draws from bank.sample
+enqueue_design(study, bank, 32, method="sobol", seed=0)  # or "lhs", "halton"
+enqueue_design(study, bank, 3, method="grid")  # 3 points per dimension
+enqueue_design(
+    study, bank, 32, method="prior", seed=0
+)  # random draws from bank.sample
 ```
 
 The queued points run first and count towards `n_trials`. After them the sampler is free to move anywhere inside the bounds.
@@ -93,12 +116,18 @@ A jscip constraint is true or false, so a sampler sees how many are broken (1.0 
 
 Return one value per direction. Here `voltage_error` and `rate_error` stand for your own functions of a `ParameterSet`:
 
+<!-- docs-test: skip (voltage_error and rate_error are the reader's own functions) -->
 ```python
 study = optuna.create_study(
-    directions=["minimize", "minimize"], sampler=optuna.samplers.NSGAIISampler(seed=0)
+    directions=["minimize", "minimize"],
+    sampler=optuna.samplers.NSGAIISampler(seed=0),
 )
 study.optimize(
-    make_objective(bank, lambda ps: (voltage_error(ps), rate_error(ps)), infeasible="penalty"),
+    make_objective(
+        bank,
+        lambda ps: (voltage_error(ps), rate_error(ps)),
+        infeasible="penalty",
+    ),
     n_trials=500,
 )
 pareto = [suggest(bank, t) for t in study.best_trials]

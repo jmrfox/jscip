@@ -4,7 +4,10 @@ A current step charges a passive membrane. From the steady-state voltage and
 the time constant of one noisy recording, neural posterior estimation (NPE)
 gives a distribution over the conductance and capacitance behind it.
 
-Needs `pip install "jscip[sbi]"`. Takes about half a minute.
+Expected output: each true value lies inside its 90% interval, and every
+posterior sample satisfies the constraints. Takes about half a minute.
+
+Needs the sbi extra.
 """
 
 import numpy as np

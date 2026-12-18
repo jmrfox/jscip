@@ -1,85 +1,44 @@
-"""Basic usage example for jscip.
+"""Describe a cell's parameters in a bank, then draw samples from it.
 
-This example demonstrates:
-- Creating independent and derived parameters
-- Building a parameter bank
-- Sampling parameter configurations
-- Working with different output formats
-- Type detection and override functionality
+Shows fixed, sampled and derived parameters, one sample as a ParameterSet,
+many samples as a DataFrame, and default values.
+
+Expected output: one sampled cell, a table of five cells, and the default
+cell with an input resistance of 100 MOhm.
 """
 
-from jscip import (
-    DerivedScalarParameter,
-    IndependentScalarParameter,
-    ParameterBank,
-    ParameterSet,
-)
+from jscip import DerivedScalarParameter, IndependentScalarParameter, ParameterBank
 
-# Define independent parameters
-mass = IndependentScalarParameter(value=1.0, is_sampled=True, range=(0.5, 2.0))
-velocity = IndependentScalarParameter(
-    value=10, is_sampled=True, range=(5, 15), param_type="float"
-)  # optional type override
-time = IndependentScalarParameter(value=1.0, is_sampled=False)
-
-
-# Define derived parameters
-def compute_kinetic_energy(params: ParameterSet) -> float:
-    """Compute kinetic energy: KE = 0.5 * m * v^2"""
-    return float(0.5 * params["mass"] * params["velocity"] ** 2)
-
-
-def compute_distance(params: ParameterSet) -> float:
-    """Compute distance: d = v * t"""
-    return float(params["velocity"] * params["time"])
-
-
-kinetic_energy = DerivedScalarParameter(compute_kinetic_energy)
-distance = DerivedScalarParameter(compute_distance)
-
-# Create a parameter bank
 bank = ParameterBank(
-    parameters={
-        "mass": mass,
-        "velocity": velocity,
-        "time": time,
-        "kinetic_energy": kinetic_energy,
-        "distance": distance,
+    {
+        "g_L": IndependentScalarParameter(  # leak conductance, S
+            1e-8, is_sampled=True, range=(5e-9, 2e-8)
+        ),
+        "C_m": IndependentScalarParameter(  # capacitance, F
+            2e-10, is_sampled=True, range=(1e-10, 3e-10)
+        ),
+        "n_dend": IndependentScalarParameter(  # an int range gives whole numbers
+            4, is_sampled=True, range=(2, 7)
+        ),
+        "E_L": IndependentScalarParameter(-0.070),  # fixed, V
+        "R_in_MOhm": DerivedScalarParameter("1e-6 / g_L"),
+        "tau_ms": DerivedScalarParameter("1e3 * C_m / g_L"),
     }
 )
 
-print("=" * 60)
-print("Basic Parameter Sampling Example")
-print("=" * 60)
+print("1. One sample is a ParameterSet:")
+ps = bank.sample(seed=0)
+print(f"   g_L = {ps['g_L']:.2e} S, n_dend = {ps['n_dend']}")
+print(f"   tau = {ps['tau_ms']:.1f} ms")
 
-# Sample a single parameter set
-print("\n1. Single sample:")
-sample = bank.sample()
-print(sample)
-print(f"   Kinetic Energy: {sample['kinetic_energy']:.2f}")
-print(f"   Distance: {sample['distance']:.2f}")
+print("\n2. Many samples are a DataFrame:")
+print(bank.sample(5, seed=0).to_string(float_format="{:.3g}".format))
 
-# Sample multiple configurations as a DataFrame
-print("\n2. Multiple samples (DataFrame):")
-samples_df = bank.sample(size=5)
-print(samples_df)
-
-# Get default values
-print("\n3. Default values:")
+print("\n3. The default values, with nothing sampled:")
 defaults = bank.get_default_values()
-print(defaults)
+print(f"   R_in = {defaults['R_in_MOhm']:.0f} MOhm, tau = {defaults['tau_ms']:.0f} ms")
 
-# Access individual parameters
-print("\n4. Parameter properties:")
-print(f"   Mass is sampled: {bank['mass'].is_sampled}")
-print(f"   Time is sampled: {bank['time'].is_sampled}")
-print(f"   Sampled parameters: {bank.sampled}")
-print(f"   All parameters: {bank.names}")
-
-# Copy a parameter
-print("\n5. Copying parameters:")
-mass_copy = mass.copy()
-print(f"   Original mass: {mass}")
-print(f"   Copied mass: {mass_copy}")
-
-print("\n" + "=" * 60)
+print("\n4. Change a fixed or default value:")
+bank["E_L"].value = -0.065
+print(f"   E_L = {bank.get_value('E_L')} V")
+print("   sampled:", bank.sampled)

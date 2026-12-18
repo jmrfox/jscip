@@ -1,0 +1,11 @@
+1. The default cell:
+   rheobase_pA = 200
+   R_in_MOhm = 100
+   tau_ms = 20
+   lambda_um = 816.5
+
+2. 1000 sampled cells:
+        tau_ms  rheobase_pA    lambda_um
+min   5.065777    80.002831   218.360646
+50%  15.919737   251.263923   802.092499
+max  49.998230   789.612364  2011.300976

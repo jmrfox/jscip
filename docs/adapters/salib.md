@@ -3,27 +3,39 @@
 `jscip.adapters.salib` answers "which of my parameters matter?" It builds a design over a bank with [SALib](https://salib.readthedocs.io), you run your model on it, and it turns the outputs into sensitivity indices labelled with the bank's parameter names.
 
 ```bash
-pip install "jscip[salib]"
+pip install "jscip[salib] @ git+https://github.com/jmrfox/jscip.git"
 ```
 
 ## Example: what sets a neuron's resting potential?
 
 ```python
-from jscip import DerivedScalarParameter, IndependentScalarParameter as S, ParameterBank
+from jscip import (
+    DerivedScalarParameter,
+    IndependentScalarParameter as S,
+    ParameterBank,
+)
 from jscip.adapters import salib
 
-bank = ParameterBank({
-    # Whole-cell conductances in siemens. They span decades, so use a log scale.
-    "g_leak": S(1e-8, is_sampled=True, range=(1e-9, 1e-7), scale="log"),
-    "g_K": S(3e-9, is_sampled=True, range=(1e-10, 1e-8), scale="log"),
-    # Leak reversal in volts, with a normal prior truncated to the range.
-    "E_leak": S(-0.060, is_sampled=True, range=(-0.075, -0.045),
-                distribution={"kind": "normal", "loc": -0.060, "scale": 0.005}),
-    "E_K": S(-0.090),                                         # fixed
-    "R_in": DerivedScalarParameter("1 / (g_leak + g_K)"),     # derived, in ohms
-})
+bank = ParameterBank(
+    {
+        # Whole-cell conductances in siemens. They span decades, so use a log scale.
+        "g_leak": S(1e-8, is_sampled=True, range=(1e-9, 1e-7), scale="log"),
+        "g_K": S(3e-9, is_sampled=True, range=(1e-10, 1e-8), scale="log"),
+        # Leak reversal in volts, with a normal prior truncated to the range.
+        "E_leak": S(
+            -0.060,
+            is_sampled=True,
+            range=(-0.075, -0.045),
+            distribution={"kind": "normal", "loc": -0.060, "scale": 0.005},
+        ),
+        "E_K": S(-0.090),  # fixed
+        "R_in": DerivedScalarParameter(
+            "1 / (g_leak + g_K)"
+        ),  # derived, in ohms
+    }
+)
 
-df = salib.sample(bank, "sobol", 1024, seed=0)   # 1024 * (3 + 2) rows
+df = salib.sample(bank, "sobol", 1024, seed=0)  # 1024 * (3 + 2) rows
 
 # Run your simulator once per row. This model has a closed form.
 v_rest = (df.g_leak * df.E_leak + df.g_K * df.E_K) * df.R_in
@@ -41,7 +53,7 @@ The result has one row per sampled parameter. `S1` is the share of the output's 
 
 Both conductances matter about equally, and they interact: their `ST` is well above their `S1`.
 
-With a simulator that takes one set at a time, loop over the rows and keep their order: `Y = [simulate(ps) for _, ps in df.iterrows()]`. `examples/salib_sensitivity.py` runs a Hodgkin-Huxley model this way, with Morris screening followed by Sobol indices.
+With a simulator that takes one set at a time, loop over the rows and keep their order: `Y = [simulate(ps) for _, ps in df.iterrows()]`. The [gallery example](../examples.md#salib-what-controls-the-firing-rate) runs a Hodgkin-Huxley model this way, with Morris screening followed by Sobol indices.
 
 ## Methods
 
@@ -86,9 +98,13 @@ Sobol, Morris and FAST read meaning from the row order. `sample` stores the meth
 `df.attrs` survives pickling, but not CSV. After reading a CSV file, take the `attrs` from a new call with the same bank, method, `n`, seed and options:
 
 ```python
+import pandas as pd
+
+df.assign(v_rest=v_rest).to_csv("samples.csv", index=False)
+
 saved = pd.read_csv("samples.csv")
 saved.attrs = salib.sample(bank, "sobol", 1024, seed=0).attrs
-salib.analyze(bank, "sobol", saved["v_rest"], saved)     # checks the saved values
+salib.analyze(bank, "sobol", saved["v_rest"], saved)  # checks the saved values
 ```
 
 This needs an explicit `seed`, and the same SALib version if its sampler has changed. It doesn't work with vector parameters, which CSV stores as text; use pickle for those.
@@ -100,7 +116,7 @@ This needs an explicit `seed`, and the same SALib version if its sampler has cha
 ```python
 from SALib.sample import sobol
 
-problem = salib.to_salib_problem(bank)      # dists: logunif, logunif, truncnorm
+problem = salib.to_salib_problem(bank)  # dists: logunif, logunif, truncnorm
 df = bank.array_to_dataframe(sobol.sample(problem, 256))
 ```
 

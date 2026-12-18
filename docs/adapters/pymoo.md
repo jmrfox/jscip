@@ -6,7 +6,7 @@ for the **Pareto front**: the parameter sets where improving one goal makes
 another worse. This adapter lets pymoo's algorithms search a `ParameterBank`.
 
 ```bash
-pip install "jscip[pymoo]"
+pip install "jscip[pymoo] @ git+https://github.com/jmrfox/jscip.git"
 ```
 
 ## Example
@@ -59,7 +59,7 @@ front = result_to_dataframe(bank, res, objective_names=["rate_err", "power"])
 ```
 
 `front` has one row per trade-off, with every parameter (fixed and derived
-ones too) followed by the objectives. `examples/pymoo_rate_energy.py` is a
+ones too) followed by the objectives. The [gallery example](../examples.md#pymoo-trade-firing-rate-against-energy) is a
 runnable version that evaluates each generation in one call.
 
 ## Objectives

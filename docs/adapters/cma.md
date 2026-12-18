@@ -7,7 +7,7 @@ best; int and bool parameters work too.
 bank's sampled parameters.
 
 ```bash
-pip install "jscip[cma]"   # pycma 4.0 or newer
+pip install "jscip[cma] @ git+https://github.com/jmrfox/jscip.git"   # pycma 4.0 or newer
 ```
 
 ## Fit a cell
@@ -88,6 +88,7 @@ has every parameter of the bank, fixed and derived ones included. In a script, k
 other top-level work, such as the `minimize` call above, under the `__main__` guard
 too:
 
+<!-- docs-test: skip (worker processes need rms_mV in a script or module) -->
 ```python
 from concurrent.futures import ProcessPoolExecutor
 from jscip.adapters.cma import BankCMA
@@ -109,6 +110,7 @@ pass a `pandas.Series` with the batch's index.
 
 To resume a long run, pickle the `BankCMA`, before or after `tell`:
 
+<!-- docs-test: skip (continues the parallel run above) -->
 ```python
 import pickle
 
