@@ -1,0 +1,5 @@
+24 of 24 sets to run
+stopped
+12 of 24 sets to run
+24 rows from 2 runs
+mean rate (Hz), high g_Na: 65  low g_Na: 23

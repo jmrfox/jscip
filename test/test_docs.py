@@ -35,6 +35,7 @@ OPTIONAL = {
     "deap": "deap",
     "optuna": "optuna",
     "pymoo": "pymoo",
+    "pyarrow": "store",
     "sbi": "sbi",
     "torch": "sbi",
     "yaml": "yaml",
